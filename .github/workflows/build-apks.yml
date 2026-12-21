@@ -1,0 +1,70 @@
+name: Build PhotoCast APKs
+
+on:
+  push:
+    branches: [ "main" ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Compiler :phone et :tv
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Installer JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Configurer Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Rendre gradlew exécutable
+        run: chmod +x ./gradlew
+
+      - name: Exécuter les tests unitaires partagés
+        run: ./gradlew :shared:testDebugUnitTest
+
+      - name: Compiler les APK (:phone et :tv)
+        run: ./gradlew :phone:assembleDebug :tv:assembleDebug
+
+      - name: Préparer les fichiers APK
+        run: |
+          mkdir -p dist
+          cp phone/build/outputs/apk/debug/phone-debug.apk dist/photocast-phone-debug.apk
+          cp tv/build/outputs/apk/debug/tv-debug.apk dist/photocast-tv-debug.apk
+
+      - name: Publier l'APK téléphone en artefact
+        uses: actions/upload-artifact@v4
+        with:
+          name: photocast-phone-debug
+          path: dist/photocast-phone-debug.apk
+
+      - name: Publier l'APK TV en artefact
+        uses: actions/upload-artifact@v4
+        with:
+          name: photocast-tv-debug
+          path: dist/photocast-tv-debug.apk
+
+      - name: Publier les APK dans GitHub Releases
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('dev-{0}', github.run_number) }}
+          name: PhotoCast ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('build #{0}', github.run_number) }}
+          draft: false
+          prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+          generate_release_notes: true
+          files: |
+            dist/photocast-phone-debug.apk
+            dist/photocast-tv-debug.apk

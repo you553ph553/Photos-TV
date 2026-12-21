@@ -1,0 +1,6 @@
+{
+  "name": "PhotoCast",
+  "description": "Partage privé de photos et vidéos entre téléphone Android et Google TV en Wi-Fi local, sans cloud ni compte.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1 @@
+# PhotoCast Phone ProGuard rules

@@ -1,0 +1,1 @@
+# PhotoCast TV ProGuard rules

@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">PhotoCast</string>
+    <string name="phone_role">Application Téléphone • Serveur local</string>
+    <string name="badge_local_only">100 % Wi-Fi local</string>
+    <string name="badge_step_one">Étape 1 prête</string>
+    <string name="section_cache">Cache temporaire dédié</string>
+    <string name="cache_dir_info">Dossier : cacheDir/%1$s</string>
+    <string name="cache_empty_status">Dossier vide (0 o) — purgé au démarrage et à la fermeture.</string>
+    <string name="cache_bytes_status">%1$d o occupés dans le dossier temporaire.</string>
+    <string name="action_purge_cache">Purger le cache</string>
+    <string name="cache_purged_message">Cache temporaire supprimé.</string>
+    <string name="section_next">Prochaine étape (Étape 2)</string>
+    <string name="next_step_desc">Découverte de la TV via mDNS (_photocast._tcp) et appairage sécurisé par code à 6 chiffres (J-PAKE).</string>
+    <string name="section_privacy">Garanties locales</string>
+    <string name="privacy_summary">Aucun cloud, aucun compte, aucune publicité, aucun suivi. Sauvegarde Android désactivée (allowBackup=false).</string>
+    <string name="cd_phone_icon">Icône PhotoCast Téléphone</string>
+</resources>
