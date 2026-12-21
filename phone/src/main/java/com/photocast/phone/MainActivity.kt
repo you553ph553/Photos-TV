@@ -1,14 +1,20 @@
 package com.photocast.phone
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,15 +41,24 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -52,8 +67,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -61,6 +78,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -70,10 +88,15 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.photocast.phone.net.DiscoveredTv
+import com.photocast.phone.service.PhotoCastServerService
 import com.photocast.phone.ui.theme.EmeraldStatus
 import com.photocast.phone.ui.theme.PhotoCastPhoneTheme
+import com.photocast.shared.diag.LogEntry
+import com.photocast.shared.media.AlbumInfo
+import com.photocast.shared.media.RemoteCommand
 
 class MainActivity : ComponentActivity() {
 
@@ -87,6 +110,12 @@ class MainActivity : ComponentActivity() {
         val uiState by viewModel.uiState.collectAsStateWithLifecycle()
         val discoveredTvs by viewModel.discoveredTvs.collectAsStateWithLifecycle()
         val manualError by viewModel.manualError.collectAsStateWithLifecycle()
+        val albums by viewModel.albums.collectAsStateWithLifecycle()
+        val selectedAlbumIds by viewModel.selectedAlbumIds.collectAsStateWithLifecycle()
+        val isPlayingRemote by viewModel.isPlayingRemote.collectAsStateWithLifecycle()
+        val mediaServerStatus by viewModel.mediaServerStatus.collectAsStateWithLifecycle()
+        val logEntries by viewModel.logEntries.collectAsStateWithLifecycle()
+        var showJournal by rememberSaveable { mutableStateOf(false) }
 
         Scaffold(
           modifier = Modifier.fillMaxSize(),
@@ -97,6 +126,14 @@ class MainActivity : ComponentActivity() {
             uiState = uiState,
             discoveredTvs = discoveredTvs,
             manualError = manualError,
+            albums = albums,
+            selectedAlbumIds = selectedAlbumIds,
+            isPlayingRemote = isPlayingRemote,
+            mediaServerStatus = mediaServerStatus,
+            logEntries = logEntries,
+            showJournal = showJournal,
+            onToggleJournal = { showJournal = !showJournal },
+            onClearLogs = viewModel::clearLogs,
             onStartSearch = viewModel::startSearch,
             onStopSearch = viewModel::stopSearch,
             onSelectTv = viewModel::connectToTv,
@@ -105,6 +142,10 @@ class MainActivity : ComponentActivity() {
             onSubmitCode = viewModel::submitCode,
             onRequestNewCode = viewModel::requestNewCode,
             onCancelPairing = viewModel::cancelPairing,
+            onRefreshAlbums = viewModel::refreshAlbums,
+            onToggleAlbum = viewModel::toggleAlbum,
+            onRetryMediaHandshake = viewModel::retryMediaHandshake,
+            onSendCommand = viewModel::sendRemoteCommand,
             onDisconnect = viewModel::disconnect,
             modifier = Modifier
               .fillMaxSize()
@@ -116,7 +157,7 @@ class MainActivity : ComponentActivity() {
   }
 
   override fun onDestroy() {
-    if (isFinishing) {
+    if (isFinishing && !PhotoCastServerService.isRunning.value) {
       (application as PhotoCastPhoneApp).cacheManager.purgeAll()
     }
     super.onDestroy()
@@ -128,6 +169,14 @@ private fun PhonePairingScreen(
   uiState: PhoneConnectionState,
   discoveredTvs: List<DiscoveredTv>,
   manualError: String?,
+  albums: List<AlbumInfo>,
+  selectedAlbumIds: Set<String>,
+  isPlayingRemote: Boolean,
+  mediaServerStatus: MediaServerStatus,
+  logEntries: List<LogEntry>,
+  showJournal: Boolean,
+  onToggleJournal: () -> Unit,
+  onClearLogs: () -> Unit,
   onStartSearch: () -> Unit,
   onStopSearch: () -> Unit,
   onSelectTv: (DiscoveredTv) -> Unit,
@@ -136,6 +185,10 @@ private fun PhonePairingScreen(
   onSubmitCode: (String) -> Unit,
   onRequestNewCode: () -> Unit,
   onCancelPairing: () -> Unit,
+  onRefreshAlbums: () -> Unit,
+  onToggleAlbum: (String) -> Unit,
+  onRetryMediaHandshake: () -> Unit,
+  onSendCommand: (RemoteCommand) -> Unit,
   onDisconnect: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -157,41 +210,60 @@ private fun PhonePairingScreen(
         .fillMaxWidth()
         .verticalScroll(rememberScrollState())
         .padding(horizontal = 20.dp, vertical = 24.dp),
-      verticalArrangement = Arrangement.spacedBy(20.dp),
+      verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-      AppHeader()
+      AppHeader(
+        showJournal = showJournal,
+        onToggleJournal = onToggleJournal,
+      )
 
-      when (uiState) {
-        is PhoneConnectionState.Idle,
-        is PhoneConnectionState.Searching,
-        is PhoneConnectionState.NoTvFound,
-        is PhoneConnectionState.RequestingCode,
-        -> {
-          DiscoveryHomeContent(
-            uiState = uiState,
-            discoveredTvs = discoveredTvs,
-            manualError = manualError,
-            onStartSearch = onStartSearch,
-            onStopSearch = onStopSearch,
-            onSelectTv = onSelectTv,
-            onConnectManualIp = onConnectManualIp,
-            onClearManualError = onClearManualError,
-          )
-        }
-        is PhoneConnectionState.EnterCode -> {
-          BackHandler { onCancelPairing() }
-          CodeEntryContent(
-            state = uiState,
-            onSubmitCode = onSubmitCode,
-            onRequestNewCode = onRequestNewCode,
-            onCancel = onCancelPairing,
-          )
-        }
-        is PhoneConnectionState.Connected -> {
-          ConnectedContent(
-            tvName = uiState.session.tvName,
-            onDisconnect = onDisconnect,
-          )
+      if (showJournal) {
+        PhoneJournalContent(
+          entries = logEntries,
+          onClear = onClearLogs,
+          onBack = onToggleJournal,
+        )
+      } else {
+        when (uiState) {
+          is PhoneConnectionState.Idle,
+          is PhoneConnectionState.Searching,
+          is PhoneConnectionState.NoTvFound,
+          is PhoneConnectionState.RequestingCode,
+          -> {
+            DiscoveryHomeContent(
+              uiState = uiState,
+              discoveredTvs = discoveredTvs,
+              manualError = manualError,
+              onStartSearch = onStartSearch,
+              onStopSearch = onStopSearch,
+              onSelectTv = onSelectTv,
+              onConnectManualIp = onConnectManualIp,
+              onClearManualError = onClearManualError,
+            )
+          }
+          is PhoneConnectionState.EnterCode -> {
+            BackHandler { onCancelPairing() }
+            CodeEntryContent(
+              state = uiState,
+              onSubmitCode = onSubmitCode,
+              onRequestNewCode = onRequestNewCode,
+              onCancel = onCancelPairing,
+            )
+          }
+          is PhoneConnectionState.Connected -> {
+            ConnectedContent(
+              tvName = uiState.session.tvName,
+              albums = albums,
+              selectedAlbumIds = selectedAlbumIds,
+              isPlayingRemote = isPlayingRemote,
+              mediaServerStatus = mediaServerStatus,
+              onRefreshAlbums = onRefreshAlbums,
+              onToggleAlbum = onToggleAlbum,
+              onRetryMediaHandshake = onRetryMediaHandshake,
+              onSendCommand = onSendCommand,
+              onDisconnect = onDisconnect,
+            )
+          }
         }
       }
     }
@@ -199,10 +271,13 @@ private fun PhonePairingScreen(
 }
 
 @Composable
-private fun AppHeader() {
+private fun AppHeader(
+  showJournal: Boolean,
+  onToggleJournal: () -> Unit,
+) {
   Row(
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(14.dp),
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     Image(
       painter = painterResource(id = R.drawable.icon),
@@ -222,6 +297,24 @@ private fun AppHeader() {
         text = stringResource(id = R.string.phone_subtitle),
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+    OutlinedButton(
+      onClick = onToggleJournal,
+      shape = RoundedCornerShape(10.dp),
+      modifier = Modifier
+        .height(48.dp)
+        .testTag("header_journal_button"),
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.ReceiptLong,
+        contentDescription = null,
+        modifier = Modifier.size(18.dp),
+      )
+      Spacer(modifier = Modifier.width(6.dp))
+      Text(
+        text = stringResource(id = if (showJournal) R.string.action_back else R.string.action_journal),
+        style = MaterialTheme.typography.labelLarge,
       )
     }
   }
@@ -503,8 +596,7 @@ private fun CodeEntryContent(
       OutlinedTextField(
         value = code,
         onValueChange = { input ->
-          val digits = input.filter { it.isDigit() }.take(6)
-          code = digits
+          code = input.filter { it.isDigit() }.take(6)
         },
         label = { Text(stringResource(id = R.string.code_field_label)) },
         singleLine = true,
@@ -626,49 +718,376 @@ private fun CodeEntryContent(
 @Composable
 private fun ConnectedContent(
   tvName: String,
+  albums: List<AlbumInfo>,
+  selectedAlbumIds: Set<String>,
+  isPlayingRemote: Boolean,
+  mediaServerStatus: MediaServerStatus,
+  onRefreshAlbums: () -> Unit,
+  onToggleAlbum: (String) -> Unit,
+  onRetryMediaHandshake: () -> Unit,
+  onSendCommand: (RemoteCommand) -> Unit,
   onDisconnect: () -> Unit,
 ) {
+  val context = LocalContext.current
+  val mediaPermissions = remember {
+    when {
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+        Manifest.permission.READ_MEDIA_IMAGES,
+        Manifest.permission.READ_MEDIA_VIDEO,
+        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+        Manifest.permission.POST_NOTIFICATIONS,
+      )
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
+        Manifest.permission.READ_MEDIA_IMAGES,
+        Manifest.permission.READ_MEDIA_VIDEO,
+        Manifest.permission.POST_NOTIFICATIONS,
+      )
+      else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+  }
+
+  var permVersion by remember { mutableStateOf(0) }
+  var autoPrompted by rememberSaveable(tvName) { mutableStateOf(false) }
+
+  val hasFullAccess = remember(permVersion) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) ==
+        PackageManager.PERMISSION_GRANTED
+    } else {
+      ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+        PackageManager.PERMISSION_GRANTED
+    }
+  }
+  val hasPartialAccess = remember(permVersion) {
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+      !hasFullAccess &&
+      ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
+      PackageManager.PERMISSION_GRANTED
+  }
+
+  val launcher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestMultiplePermissions(),
+  ) {
+    permVersion += 1
+    onRefreshAlbums()
+  }
+
+  // Demande automatiquement les permissions médias dès la connexion établie.
+  LaunchedEffect(hasFullAccess, hasPartialAccess) {
+    if (hasFullAccess || hasPartialAccess) {
+      onRefreshAlbums()
+    } else if (!autoPrompted) {
+      autoPrompted = true
+      launcher.launch(mediaPermissions)
+    }
+  }
+
+  // En-tête connecté compact + état du serveur local HTTPS
   Card(
-    shape = MaterialTheme.shapes.large,
+    shape = MaterialTheme.shapes.medium,
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     border = BorderStroke(1.dp, EmeraldStatus.copy(alpha = 0.5f)),
   ) {
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(24.dp),
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(14.dp),
+        .padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Icon(
-        imageVector = Icons.Rounded.CheckCircle,
-        contentDescription = null,
-        tint = EmeraldStatus,
-        modifier = Modifier.size(56.dp),
-      )
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.CheckCircle,
+          contentDescription = null,
+          tint = EmeraldStatus,
+          modifier = Modifier.size(32.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = stringResource(id = R.string.state_connected_title),
+            style = MaterialTheme.typography.titleMedium,
+            color = EmeraldStatus,
+          )
+          Text(
+            text = stringResource(id = R.string.state_connected_subtitle, tvName),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        OutlinedButton(
+          onClick = onDisconnect,
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier
+            .height(48.dp)
+            .testTag("disconnect_button"),
+        ) {
+          Icon(imageVector = Icons.Rounded.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(text = stringResource(id = R.string.action_disconnect), style = MaterialTheme.typography.labelLarge)
+        }
+      }
+
+      when (mediaServerStatus) {
+        is MediaServerStatus.Idle -> Unit
+        is MediaServerStatus.Starting -> {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            CircularProgressIndicator(
+              strokeWidth = 2.dp,
+              modifier = Modifier.size(16.dp),
+              color = MaterialTheme.colorScheme.secondary,
+            )
+            Text(
+              text = stringResource(id = R.string.server_status_starting),
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.secondary,
+            )
+          }
+        }
+        is MediaServerStatus.Running -> {
+          Text(
+            text = stringResource(id = R.string.server_status_running, mediaServerStatus.port),
+            style = MaterialTheme.typography.bodyMedium,
+            color = EmeraldStatus,
+          )
+        }
+        is MediaServerStatus.Error -> {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.ErrorOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.size(18.dp),
+              )
+              Text(
+                text = stringResource(id = R.string.server_status_error, mediaServerStatus.message),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.tertiary,
+              )
+            }
+            OutlinedButton(
+              onClick = onRetryMediaHandshake,
+              shape = RoundedCornerShape(10.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("retry_media_server_button"),
+            ) {
+              Icon(imageVector = Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(text = stringResource(id = R.string.action_retry), style = MaterialTheme.typography.labelLarge)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Télécommande WebSocket TLS temps réel
+  Card(
+    shape = MaterialTheme.shapes.medium,
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
       Text(
-        text = stringResource(id = R.string.state_connected_title),
-        style = MaterialTheme.typography.displaySmall,
-        color = EmeraldStatus,
+        text = stringResource(id = R.string.section_remote),
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.onSurface,
       )
-      Text(
-        text = stringResource(id = R.string.state_connected_subtitle, tvName),
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        textAlign = TextAlign.Center,
-      )
-      Spacer(modifier = Modifier.height(6.dp))
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        IconButton(
+          onClick = { onSendCommand(RemoteCommand.PREV) },
+          modifier = Modifier.testTag("remote_prev_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.SkipPrevious,
+            contentDescription = stringResource(id = R.string.action_prev),
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(28.dp),
+          )
+        }
+        Button(
+          onClick = {
+            onSendCommand(if (isPlayingRemote) RemoteCommand.PAUSE else RemoteCommand.PLAY)
+          },
+          shape = CircleShape,
+          modifier = Modifier
+            .height(52.dp)
+            .testTag("remote_play_pause_button"),
+        ) {
+          Icon(
+            imageVector = if (isPlayingRemote) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+            contentDescription = stringResource(id = R.string.action_play_pause),
+            modifier = Modifier.size(26.dp),
+          )
+        }
+        IconButton(
+          onClick = { onSendCommand(RemoteCommand.NEXT) },
+          modifier = Modifier.testTag("remote_next_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.SkipNext,
+            contentDescription = stringResource(id = R.string.action_next),
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(28.dp),
+          )
+        }
+      }
       OutlinedButton(
-        onClick = onDisconnect,
-        shape = RoundedCornerShape(12.dp),
+        onClick = { onSendCommand(RemoteCommand.TOGGLE_METRICS) },
+        shape = RoundedCornerShape(10.dp),
         modifier = Modifier
           .fillMaxWidth()
           .height(48.dp)
-          .testTag("disconnect_button"),
+          .testTag("remote_toggle_metrics_button"),
       ) {
-        Icon(imageVector = Icons.Rounded.LinkOff, contentDescription = null, modifier = Modifier.size(18.dp))
+        Icon(imageVector = Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(modifier = Modifier.width(8.dp))
-        Text(text = stringResource(id = R.string.action_disconnect), style = MaterialTheme.typography.labelLarge)
+        Text(text = stringResource(id = R.string.action_toggle_metrics), style = MaterialTheme.typography.labelLarge)
+      }
+    }
+  }
+
+  // Choix des albums partagés (MediaStore + accès partiel Android 14+)
+  Card(
+    shape = MaterialTheme.shapes.medium,
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.PhotoLibrary,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp),
+          )
+          Text(
+            text = stringResource(id = R.string.section_shared_albums),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+        }
+        if (hasFullAccess || hasPartialAccess) {
+          IconButton(onClick = onRefreshAlbums) {
+            Icon(
+              imageVector = Icons.Rounded.Refresh,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+        }
+      }
+
+      if (!hasFullAccess && !hasPartialAccess) {
+        Text(
+          text = stringResource(id = R.string.media_permission_denied_hint),
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.tertiary,
+        )
+        Button(
+          onClick = { launcher.launch(mediaPermissions) },
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .testTag("grant_media_button"),
+        ) {
+          Text(text = stringResource(id = R.string.action_grant_media), style = MaterialTheme.typography.labelLarge)
+        }
+      } else {
+        if (hasPartialAccess) {
+          Text(
+            text = stringResource(id = R.string.media_partial_hint),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.secondary,
+          )
+          OutlinedButton(
+            onClick = { launcher.launch(mediaPermissions) },
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+          ) {
+            Text(text = stringResource(id = R.string.action_add_more_media), style = MaterialTheme.typography.labelLarge)
+          }
+        }
+
+        if (albums.isEmpty()) {
+          Text(
+            text = stringResource(id = R.string.albums_empty_hint),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        } else {
+          if (selectedAlbumIds.isEmpty()) {
+            Text(
+              text = stringResource(id = R.string.albums_select_prompt),
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.secondary,
+            )
+          }
+          albums.forEach { album ->
+            val checked = selectedAlbumIds.contains(album.id)
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { onToggleAlbum(album.id) }
+                .padding(horizontal = 4.dp, vertical = 4.dp)
+                .testTag("album_row_${album.id}"),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Checkbox(
+                checked = checked,
+                onCheckedChange = { onToggleAlbum(album.id) },
+              )
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = album.name,
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                  text = stringResource(id = R.string.album_item_count, album.count),
+                  style = MaterialTheme.typography.labelLarge,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+          }
+        }
       }
     }
   }

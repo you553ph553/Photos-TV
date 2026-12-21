@@ -2,6 +2,7 @@ package com.photocast.tv
 
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
@@ -22,10 +23,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.LockClock
+import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -59,6 +63,9 @@ import androidx.tv.material3.SurfaceDefaults
 import androidx.tv.material3.Text
 import com.photocast.shared.PhotoCastCacheManager
 import com.photocast.shared.PhotoCastConstants
+import com.photocast.shared.diag.LogEntry
+import com.photocast.shared.diag.PhotoCastLog
+import com.photocast.shared.media.TvMediaClient
 import com.photocast.shared.net.TvPairingServer
 import com.photocast.shared.security.LocalNetworkValidator
 import com.photocast.shared.security.TvPairingState
@@ -84,6 +91,7 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     cacheManager.purgeAll()
     nsdAdvertiser = TvNsdAdvertiser(this)
 
@@ -96,11 +104,59 @@ class MainActivity : ComponentActivity() {
           serverState
         }
 
+        val logEntries by PhotoCastLog.entries.collectAsStateWithLifecycle()
+        var showJournal by remember { mutableStateOf(false) }
+
+        val connectedState = liveState as? TvPairingState.Connected
+        val mediaHost = connectedState?.mediaHost
+        val mediaPort = connectedState?.mediaPort
+        val sessionToken = connectedState?.sessionToken
+        val phoneFingerprint = connectedState?.phoneCertFingerprint
+
+        val activeMediaClient = remember(
+          currentServer,
+          mediaHost,
+          mediaPort,
+          sessionToken,
+          phoneFingerprint,
+        ) {
+          if (currentServer != null &&
+            !mediaHost.isNullOrBlank() &&
+            mediaPort != null &&
+            !sessionToken.isNullOrBlank() &&
+            !phoneFingerprint.isNullOrBlank()
+          ) {
+            TvMediaClient(
+              identity = currentServer.identity,
+              host = mediaHost,
+              port = mediaPort,
+              pinnedPhoneFingerprint = phoneFingerprint,
+              sessionToken = sessionToken,
+            )
+          } else {
+            null
+          }
+        }
+
+        DisposableEffect(activeMediaClient) {
+          onDispose {
+            activeMediaClient?.close()
+          }
+        }
+
         TvPairingScreen(
           tvName = tvName,
           addressLabel = localAddressLabel.value,
           pairingState = liveState,
+          mediaClient = activeMediaClient,
+          logEntries = logEntries,
+          showJournal = showJournal,
+          onOpenJournal = { showJournal = true },
+          onCloseJournal = { showJournal = false },
+          onClearLogs = { PhotoCastLog.clear() },
           onDisconnect = {
+            showJournal = false
+            activeMediaClient?.close()
             pairingServer?.disconnectCurrentPhone()
             cacheManager.purgeAll()
           },
@@ -115,7 +171,6 @@ class MainActivity : ComponentActivity() {
   }
 
   override fun onStop() {
-    // Sur TV, déconnexion, arrêt de l'annonce mDNS et purge immédiate dès que l'app quitte l'écran.
     stopLocalServer()
     cacheManager.purgeAll()
     super.onStop()
@@ -158,6 +213,12 @@ private fun TvPairingScreen(
   tvName: String,
   addressLabel: String?,
   pairingState: TvPairingState,
+  mediaClient: TvMediaClient?,
+  logEntries: List<LogEntry>,
+  showJournal: Boolean,
+  onOpenJournal: () -> Unit,
+  onCloseJournal: () -> Unit,
+  onClearLogs: () -> Unit,
   onDisconnect: () -> Unit,
 ) {
   val bgBrush = Brush.horizontalGradient(
@@ -171,21 +232,48 @@ private fun TvPairingScreen(
   Box(
     modifier = Modifier
       .fillMaxSize()
-      .background(bgBrush)
-      .padding(horizontal = 56.dp, vertical = 40.dp),
+      .background(bgBrush),
     contentAlignment = Alignment.Center,
   ) {
-    when (pairingState) {
-      is TvPairingState.Waiting -> TvWaitingContent(
-        tvName = tvName,
-        addressLabel = addressLabel,
+    if (showJournal) {
+      TvJournalScreen(
+        entries = logEntries,
+        onClear = onClearLogs,
+        onBack = onCloseJournal,
       )
-      is TvPairingState.ShowingCode -> TvCodeContent(state = pairingState)
-      is TvPairingState.LockedOut -> TvLockedContent(state = pairingState)
-      is TvPairingState.Connected -> TvConnectedContent(
-        state = pairingState,
-        onDisconnect = onDisconnect,
-      )
+    } else {
+      when (pairingState) {
+        is TvPairingState.Waiting -> Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 56.dp, vertical = 40.dp),
+          contentAlignment = Alignment.Center,
+        ) {
+          TvWaitingContent(
+            tvName = tvName,
+            addressLabel = addressLabel,
+            onOpenJournal = onOpenJournal,
+          )
+        }
+        is TvPairingState.ShowingCode -> TvCodeContent(state = pairingState)
+        is TvPairingState.LockedOut -> TvLockedContent(state = pairingState)
+        is TvPairingState.Connected -> {
+          if (mediaClient != null) {
+            TvConnectedMediaScreen(
+              phoneName = pairingState.phoneName,
+              mediaClient = mediaClient,
+              onOpenJournal = onOpenJournal,
+              onDisconnect = onDisconnect,
+            )
+          } else {
+            TvConnectedWaitingMediaContent(
+              state = pairingState,
+              onOpenJournal = onOpenJournal,
+              onDisconnect = onDisconnect,
+            )
+          }
+        }
+      }
     }
   }
 }
@@ -195,6 +283,7 @@ private fun TvPairingScreen(
 private fun TvWaitingContent(
   tvName: String,
   addressLabel: String?,
+  onOpenJournal: () -> Unit,
 ) {
   Row(
     modifier = Modifier.fillMaxWidth(),
@@ -263,6 +352,28 @@ private fun TvWaitingContent(
             color = MaterialTheme.colorScheme.onBackground,
           )
         }
+      }
+
+      Button(
+        onClick = onOpenJournal,
+        colors = ButtonDefaults.colors(
+          containerColor = MaterialTheme.colorScheme.surfaceVariant,
+          contentColor = MaterialTheme.colorScheme.onBackground,
+          focusedContainerColor = MaterialTheme.colorScheme.primary,
+          focusedContentColor = MaterialTheme.colorScheme.onPrimary,
+        ),
+        modifier = Modifier.testTag("tv_waiting_journal_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.ReceiptLong,
+          contentDescription = null,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+          text = stringResource(id = R.string.tv_action_journal),
+          style = MaterialTheme.typography.labelLarge,
+        )
       }
     }
 
@@ -390,21 +501,30 @@ private fun TvLockedContent(state: TvPairingState.LockedOut) {
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun TvConnectedContent(
+private fun TvConnectedWaitingMediaContent(
   state: TvPairingState.Connected,
+  onOpenJournal: () -> Unit,
   onDisconnect: () -> Unit,
 ) {
   val disconnectFocus = remember { FocusRequester() }
-  LaunchedEffect(Unit) { disconnectFocus.requestFocus() }
+  var timedOut by remember(state.sessionToken) { mutableStateOf(false) }
+
+  LaunchedEffect(state.sessionToken) {
+    disconnectFocus.requestFocus()
+    delay(10_000L)
+    timedOut = true
+    PhotoCastLog.warn("TV", "Aucun signal MEDIA_READY reçu après 10 s de connexion.")
+  }
 
   Column(
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(18.dp),
+    modifier = Modifier.padding(horizontal = 48.dp),
   ) {
     Icon(
-      imageVector = Icons.Rounded.CheckCircle,
+      imageVector = if (timedOut) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
       contentDescription = null,
-      tint = TvEmerald,
+      tint = if (timedOut) MaterialTheme.colorScheme.tertiary else TvEmerald,
       modifier = Modifier.size(72.dp),
     )
     Text(
@@ -418,33 +538,59 @@ private fun TvConnectedContent(
       color = MaterialTheme.colorScheme.onBackground,
     )
     Text(
-      text = stringResource(id = R.string.tv_connected_secure),
+      text = stringResource(
+        id = if (timedOut) R.string.tv_connected_waiting_timeout else R.string.tv_connected_waiting_media,
+      ),
       style = MaterialTheme.typography.bodyLarge,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      color = if (timedOut) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+      textAlign = TextAlign.Center,
     )
     Spacer(modifier = Modifier.height(8.dp))
-    Button(
-      onClick = onDisconnect,
-      colors = ButtonDefaults.colors(
-        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-        contentColor = MaterialTheme.colorScheme.onBackground,
-        focusedContainerColor = MaterialTheme.colorScheme.primary,
-        focusedContentColor = MaterialTheme.colorScheme.onPrimary,
-      ),
-      modifier = Modifier
-        .focusRequester(disconnectFocus)
-        .testTag("tv_disconnect_button"),
-    ) {
-      Icon(
-        imageVector = Icons.Rounded.LinkOff,
-        contentDescription = null,
-        modifier = Modifier.size(20.dp),
-      )
-      Spacer(modifier = Modifier.width(8.dp))
-      Text(
-        text = stringResource(id = R.string.tv_action_disconnect),
-        style = MaterialTheme.typography.labelLarge,
-      )
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+      Button(
+        onClick = onOpenJournal,
+        colors = ButtonDefaults.colors(
+          containerColor = MaterialTheme.colorScheme.surfaceVariant,
+          contentColor = MaterialTheme.colorScheme.onBackground,
+          focusedContainerColor = MaterialTheme.colorScheme.primary,
+          focusedContentColor = MaterialTheme.colorScheme.onPrimary,
+        ),
+        modifier = Modifier.testTag("tv_waiting_media_journal_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.ReceiptLong,
+          contentDescription = null,
+          modifier = Modifier.size(20.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+          text = stringResource(id = R.string.tv_action_journal),
+          style = MaterialTheme.typography.labelLarge,
+        )
+      }
+      Button(
+        onClick = onDisconnect,
+        colors = ButtonDefaults.colors(
+          containerColor = MaterialTheme.colorScheme.surfaceVariant,
+          contentColor = MaterialTheme.colorScheme.onBackground,
+          focusedContainerColor = MaterialTheme.colorScheme.primary,
+          focusedContentColor = MaterialTheme.colorScheme.onPrimary,
+        ),
+        modifier = Modifier
+          .focusRequester(disconnectFocus)
+          .testTag("tv_disconnect_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.LinkOff,
+          contentDescription = null,
+          modifier = Modifier.size(20.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+          text = stringResource(id = R.string.tv_action_disconnect),
+          style = MaterialTheme.typography.labelLarge,
+        )
+      }
     }
   }
 }

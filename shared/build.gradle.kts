@@ -23,6 +23,7 @@ dependencies {
   api(libs.bouncycastle.bcprov)
   api(libs.bouncycastle.bcpkix)
   api(libs.gson)
+  api(libs.okhttp)
 
   testImplementation(libs.junit)
 }

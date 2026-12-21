@@ -1,6 +1,7 @@
 package com.photocast.shared.net
 
 import com.photocast.shared.PhotoCastConstants
+import com.photocast.shared.diag.PhotoCastLog
 import com.photocast.shared.security.LocalNetworkValidator
 import com.photocast.shared.security.MessageType
 import com.photocast.shared.security.PairingProtocol
@@ -96,6 +97,7 @@ class TvPairingServer(
     }
 
     acceptExecutor.execute { acceptLoop(server) }
+    PhotoCastLog.info("Serveur TV", "Serveur d’appairage TLS 1.3 démarré sur le port $listeningPort.")
     return listeningPort
   }
 
@@ -109,6 +111,7 @@ class TvPairingServer(
 
       val remoteAddress = socket.inetAddress
       if (remoteAddress == null || !LocalNetworkValidator.isLocalAddress(remoteAddress, allowLoopbackForTests)) {
+        PhotoCastLog.warn("Serveur TV", "Connexion refusée : adresse hors réseau local.")
         runCatching { socket.close() }
         continue
       }
@@ -125,13 +128,15 @@ class TvPairingServer(
         ssl.startHandshake()
 
         val peerFingerprint = TlsIdentity.extractPeerFingerprint(ssl) ?: return
+        val rawPeerHost = ssl.inetAddress?.hostAddress
+        val peerHost = rawPeerHost?.let { LocalNetworkValidator.normalizeIpHost(it) }
         val reader = BufferedReader(InputStreamReader(ssl.inputStream, Charsets.UTF_8))
         val writer = BufferedWriter(OutputStreamWriter(ssl.outputStream, Charsets.UTF_8))
 
         while (running && !ssl.isClosed) {
           val line = reader.readLine() ?: break
           val request = PairingProtocol.fromJsonLine(line) ?: break
-          val reply = sessionManager.handleMessage(request, peerFingerprint)
+          val reply = sessionManager.handleMessage(request, peerFingerprint, peerHost)
           writer.write(PairingProtocol.toJsonLine(reply))
           writer.write("\n")
           writer.flush()
@@ -139,6 +144,10 @@ class TvPairingServer(
           if (request.type == MessageType.DISCONNECT || reply.type == MessageType.BYE) {
             break
           }
+        }
+      }.onFailure { err ->
+        if (running) {
+          PhotoCastLog.warn("Serveur TV", "Canal TLS interrompu : ${err.message ?: err.javaClass.simpleName}")
         }
       }
     }

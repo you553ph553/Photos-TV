@@ -91,4 +91,40 @@ object LocalNetworkValidator {
       candidates.firstOrNull()
     }.getOrNull()
   }
+
+  /**
+   * Normalise une adresse IP retournée par un socket Java dual-stack :
+   * - supprime le préfixe IPv4-mapped IPv6 (ex. "::ffff:192.168.1.42" -> "192.168.1.42"),
+   * - supprime l'identifiant d'interface IPv6 ("%wlan0"),
+   * - supprime d'éventuels crochets "[...]".
+   */
+  fun normalizeIpHost(rawHost: String): String {
+    var host = rawHost.trim()
+    if (host.startsWith("[") && host.endsWith("]")) {
+      host = host.substring(1, host.length - 1)
+    }
+    val pctIndex = host.indexOf('%')
+    if (pctIndex >= 0) {
+      host = host.substring(0, pctIndex)
+    }
+    if (host.startsWith("::ffff:", ignoreCase = true)) {
+      val ipv4 = host.substring(7)
+      if (ipv4.contains('.')) {
+        return ipv4
+      }
+    }
+    return host
+  }
+
+  /**
+   * Formate une adresse IP pour une URL HTTP/HTTPS/WS (encadre une IPv6 nue par [...]).
+   */
+  fun formatUrlHost(rawHost: String): String {
+    val normalized = normalizeIpHost(rawHost)
+    return if (normalized.contains(':') && !normalized.startsWith("[")) {
+      "[$normalized]"
+    } else {
+      normalized
+    }
+  }
 }

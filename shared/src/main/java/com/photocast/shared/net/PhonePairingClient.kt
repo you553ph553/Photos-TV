@@ -1,5 +1,6 @@
 package com.photocast.shared.net
 
+import com.photocast.shared.diag.PhotoCastLog
 import com.photocast.shared.security.JpakeCodec
 import com.photocast.shared.security.LocalNetworkValidator
 import com.photocast.shared.security.MessageType
@@ -53,6 +54,11 @@ sealed class PairingResult {
   data class CodeExpired(val message: String) : PairingResult()
   data class LockedOut(val lockoutSeconds: Long, val message: String) : PairingResult()
   data class Error(val message: String) : PairingResult()
+}
+
+sealed class MediaReadyResult {
+  data class Confirmed(val host: String?, val port: Int) : MediaReadyResult()
+  data class Failed(val message: String) : MediaReadyResult()
 }
 
 /**
@@ -244,6 +250,48 @@ class PhonePairingClient(
       }
     } catch (_: Exception) {
       PairingResult.Error("Impossible de vérifier le code avec la TV.")
+    }
+  }
+
+  suspend fun notifyMediaReady(
+    session: ActiveTvSession,
+    mediaPort: Int,
+    localHostHint: String? = LocalNetworkValidator.findLocalIpv4Address(),
+  ): Boolean = notifyMediaReadyDetailed(session, mediaPort, localHostHint) is MediaReadyResult.Confirmed
+
+  suspend fun notifyMediaReadyDetailed(
+    session: ActiveTvSession,
+    mediaPort: Int,
+    localHostHint: String? = LocalNetworkValidator.findLocalIpv4Address(),
+  ): MediaReadyResult = withContext(Dispatchers.IO) {
+    try {
+      openTlsSocket(session.host, session.port, pinnedTvFingerprint = session.tvCertFingerprint).use { socket ->
+        val reply = exchange(
+          socket,
+          WireMessage(
+            type = MessageType.MEDIA_READY,
+            sessionToken = session.sessionToken,
+            mediaHost = localHostHint,
+            mediaPort = mediaPort,
+          ),
+        )
+        if (reply?.type == MessageType.MEDIA_ACK) {
+          val confirmedPort = reply.mediaPort ?: mediaPort
+          PhotoCastLog.info(
+            "Appairage",
+            "MEDIA_READY confirmé par ${session.tvName} (${reply.mediaHost ?: "IP locale"}:$confirmedPort).",
+          )
+          MediaReadyResult.Confirmed(reply.mediaHost, confirmedPort)
+        } else {
+          val msg = reply?.errorMessage ?: "Réponse inattendue de la TV (${reply?.type ?: "vide"})."
+          PhotoCastLog.error("Appairage", "MEDIA_READY refusé : $msg")
+          MediaReadyResult.Failed(msg)
+        }
+      }
+    } catch (e: Exception) {
+      val msg = "Impossible d’annoncer le serveur média à la TV (${e.message ?: e.javaClass.simpleName})."
+      PhotoCastLog.error("Appairage", msg)
+      MediaReadyResult.Failed(msg)
     }
   }
 

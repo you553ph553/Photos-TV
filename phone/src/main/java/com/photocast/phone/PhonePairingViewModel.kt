@@ -4,21 +4,37 @@ import android.app.Application
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.photocast.phone.media.MediaStoreMediaProvider
 import com.photocast.phone.net.DiscoveredTv
 import com.photocast.phone.net.PhoneNsdDiscovery
+import com.photocast.phone.service.PhotoCastServerService
 import com.photocast.shared.PhotoCastConstants
+import com.photocast.shared.diag.LogEntry
+import com.photocast.shared.diag.PhotoCastLog
+import com.photocast.shared.media.AlbumInfo
+import com.photocast.shared.media.PhoneMediaServer
+import com.photocast.shared.media.RemoteCommand
 import com.photocast.shared.net.ActiveTvSession
 import com.photocast.shared.net.ChallengeResult
+import com.photocast.shared.net.MediaReadyResult
 import com.photocast.shared.net.PairingResult
 import com.photocast.shared.net.PendingTvChallenge
 import com.photocast.shared.net.PhonePairingClient
 import com.photocast.shared.security.LocalNetworkValidator
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+
+sealed class MediaServerStatus {
+  data object Idle : MediaServerStatus()
+  data object Starting : MediaServerStatus()
+  data class Running(val port: Int) : MediaServerStatus()
+  data class Error(val message: String) : MediaServerStatus()
+}
 
 sealed class PhoneConnectionState {
   data object Idle : PhoneConnectionState()
@@ -44,6 +60,7 @@ class PhonePairingViewModel(application: Application) : AndroidViewModel(applica
 
   private val cacheManager = (application as PhotoCastPhoneApp).cacheManager
   private val discovery = PhoneNsdDiscovery(application)
+  private val mediaProvider = MediaStoreMediaProvider(application)
   private val pairingClient = PhonePairingClient(
     phoneName = Build.MODEL?.take(32)?.ifBlank { "Téléphone Android" } ?: "Téléphone Android",
   )
@@ -56,9 +73,74 @@ class PhonePairingViewModel(application: Application) : AndroidViewModel(applica
   private val _manualError = MutableStateFlow<String?>(null)
   val manualError: StateFlow<String?> = _manualError.asStateFlow()
 
+  private val _albums = MutableStateFlow<List<AlbumInfo>>(emptyList())
+  val albums: StateFlow<List<AlbumInfo>> = _albums.asStateFlow()
+
+  private val _selectedAlbumIds = MutableStateFlow<Set<String>>(emptySet())
+  val selectedAlbumIds: StateFlow<Set<String>> = _selectedAlbumIds.asStateFlow()
+
+  private val _isPlayingRemote = MutableStateFlow(false)
+  val isPlayingRemote: StateFlow<Boolean> = _isPlayingRemote.asStateFlow()
+
+  private val _mediaServerStatus = MutableStateFlow<MediaServerStatus>(MediaServerStatus.Idle)
+  val mediaServerStatus: StateFlow<MediaServerStatus> = _mediaServerStatus.asStateFlow()
+
+  val logEntries: StateFlow<List<LogEntry>> = PhotoCastLog.entries
+
   private var searchTimeoutJob: Job? = null
   private var countdownJob: Job? = null
   private var heartbeatJob: Job? = null
+  private var mediaNotifyJob: Job? = null
+
+  init {
+    PhotoCastServerService.attachStopCallback {
+      viewModelScope.launch(Dispatchers.Main) {
+        disconnect()
+      }
+    }
+  }
+
+  fun clearLogs() {
+    PhotoCastLog.clear()
+  }
+
+  fun refreshAlbums() {
+    viewModelScope.launch(Dispatchers.IO) {
+      val list = mediaProvider.listAlbums()
+      _albums.value = list
+      val currentSelected = _selectedAlbumIds.value.filter { id -> list.any { it.id == id } }.toSet()
+      val effective = if (currentSelected.isEmpty() && list.isNotEmpty() && _selectedAlbumIds.value.isEmpty()) {
+        // Ne partage rien automatiquement tant que l'utilisateur n'a pas coché un album.
+        emptySet()
+      } else {
+        currentSelected
+      }
+      _selectedAlbumIds.value = effective
+      mediaProvider.setSharedAlbums(effective)
+      if (effective.isNotEmpty()) {
+        PhotoCastServerService.broadcastCommand(RemoteCommand.MEDIA_UPDATED)
+      }
+    }
+  }
+
+  fun toggleAlbum(albumId: String) {
+    val current = _selectedAlbumIds.value
+    val next = if (current.contains(albumId)) current - albumId else current + albumId
+    _selectedAlbumIds.value = next
+    mediaProvider.setSharedAlbums(next)
+    PhotoCastLog.info("Albums", "Sélection mise à jour : ${next.size} album(s) partagé(s).")
+    viewModelScope.launch(Dispatchers.IO) {
+      PhotoCastServerService.broadcastCommand(RemoteCommand.MEDIA_UPDATED)
+    }
+  }
+
+  fun sendRemoteCommand(command: RemoteCommand) {
+    if (command == RemoteCommand.PLAY) _isPlayingRemote.value = true
+    if (command == RemoteCommand.PAUSE) _isPlayingRemote.value = false
+    viewModelScope.launch(Dispatchers.IO) {
+      PhotoCastServerService.broadcastCommand(command)
+    }
+  }
 
   fun startSearch() {
     _manualError.value = null
@@ -147,7 +229,9 @@ class PhonePairingViewModel(application: Application) : AndroidViewModel(applica
       when (val result = pairingClient.pairWithCode(current.challenge, rawCode)) {
         is PairingResult.Connected -> {
           countdownJob?.cancel()
+          startMediaServerAndNotify(result.session)
           _uiState.value = PhoneConnectionState.Connected(result.session)
+          refreshAlbums()
           startHeartbeat(result.session)
         }
         is PairingResult.InvalidCode -> {
@@ -206,9 +290,13 @@ class PhonePairingViewModel(application: Application) : AndroidViewModel(applica
     val connected = _uiState.value as? PhoneConnectionState.Connected
     heartbeatJob?.cancel()
     countdownJob?.cancel()
+    mediaNotifyJob?.cancel()
+    stopMediaServer()
+    mediaProvider.clearMemoryCache()
+    cacheManager.purgeAll()
+    _mediaServerStatus.value = MediaServerStatus.Idle
     _uiState.value = PhoneConnectionState.Idle
     _manualError.value = null
-    cacheManager.purgeAll()
 
     if (connected != null) {
       viewModelScope.launch {
@@ -216,6 +304,59 @@ class PhonePairingViewModel(application: Application) : AndroidViewModel(applica
         cacheManager.purgeAll()
       }
     }
+  }
+
+  fun retryMediaHandshake() {
+    val connected = _uiState.value as? PhoneConnectionState.Connected ?: return
+    startMediaServerAndNotify(connected.session)
+  }
+
+  private fun startMediaServerAndNotify(session: ActiveTvSession) {
+    mediaNotifyJob?.cancel()
+    _mediaServerStatus.value = MediaServerStatus.Starting
+
+    mediaNotifyJob = viewModelScope.launch(Dispatchers.IO) {
+      val port = try {
+        val server = PhoneMediaServer(
+          identity = pairingClient.identity,
+          pinnedTvFingerprint = session.tvCertFingerprint,
+          sessionToken = session.sessionToken,
+          mediaProvider = mediaProvider,
+        )
+        PhotoCastServerService.startWithServer(
+          context = getApplication(),
+          server = server,
+          tvName = session.tvName,
+        )
+      } catch (e: Exception) {
+        val msg = "Démarrage serveur HTTPS impossible (${e.message ?: e.javaClass.simpleName})."
+        PhotoCastLog.error("Serveur HTTPS", msg)
+        _mediaServerStatus.value = MediaServerStatus.Error(msg)
+        return@launch
+      }
+
+      var lastError = "Aucune confirmation reçue de la TV."
+      repeat(3) { attempt ->
+        when (val res = pairingClient.notifyMediaReadyDetailed(session, port)) {
+          is MediaReadyResult.Confirmed -> {
+            _mediaServerStatus.value = MediaServerStatus.Running(res.port)
+            if (_selectedAlbumIds.value.isNotEmpty()) {
+              PhotoCastServerService.broadcastCommand(RemoteCommand.MEDIA_UPDATED)
+            }
+            return@launch
+          }
+          is MediaReadyResult.Failed -> {
+            lastError = res.message
+            if (attempt < 2) delay(900L)
+          }
+        }
+      }
+      _mediaServerStatus.value = MediaServerStatus.Error(lastError)
+    }
+  }
+
+  private fun stopMediaServer() {
+    PhotoCastServerService.stopServiceAndServer(getApplication())
   }
 
   private fun startCodeCountdown(challenge: PendingTvChallenge, attemptsRemaining: Int) {
@@ -256,6 +397,8 @@ class PhonePairingViewModel(application: Application) : AndroidViewModel(applica
         delay(5_000L)
         val ok = pairingClient.ping(session)
         if (!ok) {
+          stopMediaServer()
+          mediaProvider.clearMemoryCache()
           cacheManager.purgeAll()
           _uiState.value = PhoneConnectionState.Idle
           _manualError.value = "Connexion avec la TV interrompue."
@@ -269,8 +412,14 @@ class PhonePairingViewModel(application: Application) : AndroidViewModel(applica
     searchTimeoutJob?.cancel()
     countdownJob?.cancel()
     heartbeatJob?.cancel()
+    mediaNotifyJob?.cancel()
     discovery.stopDiscovery()
-    cacheManager.purgeAll()
+    PhotoCastServerService.attachStopCallback(null)
+    if (_uiState.value !is PhoneConnectionState.Connected) {
+      stopMediaServer()
+      mediaProvider.clearMemoryCache()
+      cacheManager.purgeAll()
+    }
     super.onCleared()
   }
 }

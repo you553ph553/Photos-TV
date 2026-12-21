@@ -1,7 +1,9 @@
 package com.photocast.shared.security
 
 import com.photocast.shared.PhotoCastConstants
+import com.photocast.shared.diag.PhotoCastLog
 import java.math.BigInteger
+import java.net.InetAddress
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -29,19 +31,14 @@ sealed class TvPairingState {
   data class Connected(
     val phoneName: String,
     val phoneCertFingerprint: String,
+    val sessionToken: String = "",
+    val mediaHost: String? = null,
+    val mediaPort: Int? = null,
   ) : TvPairingState()
 }
 
 /**
  * Machine à états d'appairage et de session côté TV.
- *
- * Garanties :
- * - Un seul téléphone connecté à la fois.
- * - Nouveau code à 6 chiffres à chaque demande de connexion (jamais transmis sur le réseau).
- * - Validité 60 s, usage unique, 3 essais par code.
- * - Blocage temporaire croissant après épuisement des essais (15 s, 30 s, 60 s, 120 s, 300 s).
- * - J-PAKE (BouncyCastle) + confirmation HMAC-SHA256 liant les deux empreintes TLS 1.3.
- * - Jeton de session aléatoire 256 bits en mémoire uniquement, révoqué à la déconnexion.
  */
 class PairingSessionManager(
   private val tvName: String,
@@ -67,6 +64,8 @@ class PairingSessionManager(
     val token: String,
     val phoneName: String,
     val phoneCertFingerprint: String,
+    var mediaHost: String? = null,
+    var mediaPort: Int? = null,
   )
 
   private val random = SecureRandom()
@@ -80,7 +79,13 @@ class PairingSessionManager(
     val now = clockMs()
     val session = activeSession
     if (session != null) {
-      return TvPairingState.Connected(session.phoneName, session.phoneCertFingerprint)
+      return TvPairingState.Connected(
+        phoneName = session.phoneName,
+        phoneCertFingerprint = session.phoneCertFingerprint,
+        sessionToken = session.token,
+        mediaHost = session.mediaHost,
+        mediaPort = session.mediaPort,
+      )
     }
     if (now < lockedUntilMillis) {
       return TvPairingState.LockedOut(lockedUntilMillis)
@@ -97,11 +102,12 @@ class PairingSessionManager(
     return TvPairingState.Waiting
   }
 
-  /**
-   * Traite une requête reçue sur le canal TLS 1.3 de la TV.
-   */
   @Synchronized
-  fun handleMessage(message: WireMessage, peerCertFingerprint: String): WireMessage {
+  fun handleMessage(
+    message: WireMessage,
+    peerCertFingerprint: String,
+    peerHostAddress: String? = null,
+  ): WireMessage {
     val now = clockMs()
     expireIfNeeded(now)
 
@@ -110,6 +116,7 @@ class PairingSessionManager(
       MessageType.PAIR_R1 -> handleRound1(message, peerCertFingerprint, now)
       MessageType.PAIR_R2 -> handleRound2(message, peerCertFingerprint, now)
       MessageType.PAIR_CONFIRM -> handleConfirm(message, peerCertFingerprint, now)
+      MessageType.MEDIA_READY -> handleMediaReady(message, peerCertFingerprint, peerHostAddress)
       MessageType.PING -> handlePing(message, peerCertFingerprint)
       MessageType.DISCONNECT -> handleDisconnect(message, peerCertFingerprint)
       else -> errorReply(PairingErrorCode.PROTOCOL_ERROR, "Message inattendu.")
@@ -123,6 +130,7 @@ class PairingSessionManager(
     pending = null
     emitState()
     if (hadSession) {
+      PhotoCastLog.info("Appairage", "Session terminée et jeton révoqué.")
       onSessionEnded()
     }
   }
@@ -182,9 +190,9 @@ class PairingSessionManager(
       expiresAtMillis = expiresAt,
       attemptsRemaining = PhotoCastConstants.PAIRING_MAX_ATTEMPTS,
     )
+    PhotoCastLog.info("Appairage", "Demande de connexion reçue de $phoneName (code généré, valable ${PhotoCastConstants.PAIRING_CODE_TTL_SECONDS} s).")
     emitState()
 
-    // Le code ne quitte JAMAIS la TV et ne circule pas sur le réseau.
     return WireMessage(
       type = MessageType.PAIR_CHALLENGE,
       pairingId = pairingId,
@@ -219,7 +227,7 @@ class PairingSessionManager(
         pairingId = ch.pairingId,
         round1 = JpakeCodec.encodeRound1(tvR1),
       )
-    } catch (e: Exception) {
+    } catch (_: Exception) {
       ch.participant = null
       errorReply(PairingErrorCode.PROTOCOL_ERROR, "Échec de validation J-PAKE (tour 1).")
     }
@@ -243,7 +251,7 @@ class PairingSessionManager(
         pairingId = ch.pairingId,
         round2 = JpakeCodec.encodeRound2(tvR2),
       )
-    } catch (e: Exception) {
+    } catch (_: Exception) {
       ch.participant = null
       ch.keyingMaterial = null
       errorReply(PairingErrorCode.PROTOCOL_ERROR, "Échec de validation J-PAKE (tour 2).")
@@ -297,7 +305,6 @@ class PairingSessionManager(
       )
     }
 
-    // Succès : code détruit (usage unique), blocage réinitialisé, jeton de session créé.
     val tvTag = PairingKeyConfirmation.computeTag(
       keyingMaterial = keyMaterial,
       senderRole = PairingProtocol.ROLE_TV,
@@ -314,6 +321,7 @@ class PairingSessionManager(
     pending = null
     lockoutLevel = 0
     lockedUntilMillis = 0L
+    PhotoCastLog.info("Appairage", "Appairage J-PAKE réussi avec ${ch.phoneName}.")
     emitState()
 
     return WireMessage(
@@ -322,6 +330,56 @@ class PairingSessionManager(
       deviceName = tvName,
       confirmTag = tvTag,
       sessionToken = sessionToken,
+      phoneCertFingerprint = ch.phoneCertFingerprint,
+    )
+  }
+
+  private fun handleMediaReady(
+    message: WireMessage,
+    peerCertFingerprint: String,
+    peerHostAddress: String?,
+  ): WireMessage {
+    if (!verifyAuthorizedRequest(message.sessionToken, peerCertFingerprint)) {
+      PhotoCastLog.warn("Appairage", "MEDIA_READY refusé : session invalide.")
+      return errorReply(PairingErrorCode.UNAUTHORIZED, "Session invalide.")
+    }
+    val port = message.mediaPort ?: run {
+      PhotoCastLog.warn("Appairage", "MEDIA_READY refusé : port manquant.")
+      return errorReply(PairingErrorCode.PROTOCOL_ERROR, "Port média manquant.")
+    }
+    if (port !in 1..65535) {
+      PhotoCastLog.warn("Appairage", "MEDIA_READY refusé : port hors plage ($port).")
+      return errorReply(PairingErrorCode.PROTOCOL_ERROR, "Port média invalide.")
+    }
+
+    val normalizedPeer = peerHostAddress?.let { LocalNetworkValidator.normalizeIpHost(it) }?.takeIf { it.isNotBlank() }
+    val normalizedHint = message.mediaHost?.let { LocalNetworkValidator.normalizeIpHost(it) }?.takeIf { it.isNotBlank() }
+    val chosenHost = when {
+      normalizedPeer != null -> normalizedPeer
+      normalizedHint != null -> {
+        val hintValid = runCatching {
+          LocalNetworkValidator.isLocalAddress(InetAddress.getByName(normalizedHint), allowLoopback = false)
+        }.getOrDefault(false)
+        if (hintValid) normalizedHint else null
+      }
+      else -> null
+    }
+
+    if (chosenHost.isNullOrBlank()) {
+      PhotoCastLog.error("Appairage", "MEDIA_READY refusé : adresse IP du téléphone introuvable.")
+      return errorReply(PairingErrorCode.PROTOCOL_ERROR, "Adresse média invalide.")
+    }
+
+    val session = activeSession ?: return errorReply(PairingErrorCode.UNAUTHORIZED, "Aucune session active.")
+    session.mediaHost = chosenHost
+    session.mediaPort = port
+    PhotoCastLog.info("Média", "Canal média prêt annoncé par ${session.phoneName} sur $chosenHost:$port.")
+    emitState()
+    return WireMessage(
+      type = MessageType.MEDIA_ACK,
+      mediaHost = chosenHost,
+      mediaPort = port,
+      phoneCertFingerprint = session.phoneCertFingerprint,
     )
   }
 

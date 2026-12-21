@@ -12,6 +12,8 @@ enum class MessageType {
   PAIR_CONFIRM,
   PAIR_OK,
   PAIR_ERROR,
+  MEDIA_READY,
+  MEDIA_ACK,
   PING,
   PONG,
   DISCONNECT,
@@ -38,6 +40,9 @@ data class WireMessage(
   val round2: Round2Wire? = null,
   val confirmTag: String? = null,
   val sessionToken: String? = null,
+  val mediaHost: String? = null,
+  val mediaPort: Int? = null,
+  val phoneCertFingerprint: String? = null,
   val errorCode: PairingErrorCode? = null,
   val errorMessage: String? = null,
 )
@@ -47,6 +52,7 @@ object PairingProtocol {
 
   const val ROLE_PHONE = "phone"
   const val ROLE_TV = "tv"
+  const val TOKEN_HEADER = "X-PhotoCast-Token"
 
   fun toJsonLine(message: WireMessage): String = gson.toJson(message)
 
