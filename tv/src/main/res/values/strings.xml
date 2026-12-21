@@ -40,7 +40,8 @@
     <string name="tv_metrics_res">Résolution : %1$s</string>
     <string name="tv_metrics_cache">Cache RAM : %1$.1f / 64 Mo</string>
     <string name="tv_metrics_prefetch">Préchargement : 3 suiv. / 1 préc.</string>
-    <string name="tv_viewer_hint">Flèches gauche/droite pour naviguer • Retour pour la grille</string>
+    <string name="tv_viewer_hint">Gauche/Droite : changer • OK : masquer • Retour : grille</string>
+    <string name="tv_viewer_counter">%1$d / %2$d</string>
     <string name="cd_tv_banner">Bannière PhotoCast TV</string>
     <string name="cd_tv_icon">Icône PhotoCast TV</string>
 </resources>

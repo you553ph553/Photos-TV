@@ -3,6 +3,10 @@ package com.photocast.tv
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -43,6 +47,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.Key
@@ -78,9 +85,12 @@ import com.photocast.shared.media.PhotoPrefetcher
 import com.photocast.shared.media.RemoteCommand
 import com.photocast.shared.media.TvMediaClient
 import com.photocast.tv.ui.theme.TvEmerald
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -90,6 +100,7 @@ fun TvConnectedMediaScreen(
   phoneName: String,
   mediaClient: TvMediaClient,
   onOpenJournal: () -> Unit,
+  onFullscreenChanged: (Boolean) -> Unit,
   onDisconnect: () -> Unit,
 ) {
   val context = LocalContext.current
@@ -104,8 +115,16 @@ fun TvConnectedMediaScreen(
   var isLoadingList by remember(mediaClient) { mutableStateOf(true) }
   var listError by remember(mediaClient) { mutableStateOf<String?>(null) }
   var selectedIndex by remember(mediaClient) { mutableIntStateOf(-1) }
-  var showMetrics by remember { mutableStateOf(true) }
+  var showMetrics by remember { mutableStateOf(false) }
   var refreshTrigger by remember { mutableIntStateOf(0) }
+
+  val isFullscreen = selectedIndex in items.indices
+  DisposableEffect(isFullscreen) {
+    onFullscreenChanged(isFullscreen)
+    onDispose {
+      if (isFullscreen) onFullscreenChanged(false)
+    }
+  }
 
   val latestMetrics by mediaClient.latestMetrics.collectAsStateWithLifecycle()
 
@@ -402,7 +421,7 @@ fun TvConnectedMediaScreen(
       }
     }
 
-    if (showMetrics) {
+    if (showMetrics && !isFullscreen) {
       MetricsHudOverlay(
         metrics = latestMetrics,
         cacheUsedBytes = mediaClient.thumbCache.sizeBytes() + mediaClient.photoCache.sizeBytes(),
@@ -531,14 +550,32 @@ private fun TvFullscreenPhotoViewer(
   onClose: () -> Unit,
 ) {
   val item = items[currentIndex]
+  val viewerFocus = remember { FocusRequester() }
+
   var displayedBitmap by remember(item.id) { mutableStateOf<Bitmap?>(null) }
-  var isLoadingFull by remember(item.id) { mutableStateOf(true) }
   var viewerError by remember(item.id) { mutableStateOf<String?>(null) }
+
+  // Mode immersif strict : aucune info à l'écran par défaut.
+  // N'apparaît que sur appui OK, puis disparaît automatiquement après 3 s.
+  var showInfoOverlay by remember { mutableStateOf(false) }
+  var overlayTrigger by remember { mutableIntStateOf(0) }
+  var currentClockText by remember { mutableStateOf("") }
+
+  LaunchedEffect(Unit) {
+    viewerFocus.requestFocus()
+  }
+
+  LaunchedEffect(showInfoOverlay, overlayTrigger) {
+    if (showInfoOverlay) {
+      currentClockText = SimpleDateFormat("HH:mm", Locale.FRANCE).format(Date())
+      delay(3_000L)
+      showInfoOverlay = false
+    }
+  }
 
   // 1) Affiche la miniature immédiatement, 2) charge l'image à la résolution réelle de la TV,
   // 3) précharge les 3 suivantes et la précédente.
   LaunchedEffect(item.id, tvWidth, tvHeight) {
-    isLoadingFull = true
     viewerError = null
 
     val thumbBytes = runCatching {
@@ -567,7 +604,6 @@ private fun TvFullscreenPhotoViewer(
       }
     }
 
-    isLoadingFull = false
     prefetcher.prefetchAround(items, currentIndex, tvWidth, tvHeight)
   }
 
@@ -575,16 +611,32 @@ private fun TvFullscreenPhotoViewer(
     modifier = Modifier
       .fillMaxSize()
       .background(Color.Black)
+      .focusRequester(viewerFocus)
       .focusable()
       .onKeyEvent { event ->
         if (event.type == KeyEventType.KeyDown) {
           when (event.key) {
+            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+              if (showInfoOverlay) {
+                showInfoOverlay = false
+              } else {
+                showInfoOverlay = true
+                overlayTrigger += 1
+              }
+              true
+            }
             Key.DirectionRight -> {
-              if (currentIndex < items.lastIndex) onChangeIndex(currentIndex + 1)
+              if (currentIndex < items.lastIndex) {
+                onChangeIndex(currentIndex + 1)
+                if (showInfoOverlay) overlayTrigger += 1
+              }
               true
             }
             Key.DirectionLeft -> {
-              if (currentIndex > 0) onChangeIndex(currentIndex - 1)
+              if (currentIndex > 0) {
+                onChangeIndex(currentIndex - 1)
+                if (showInfoOverlay) overlayTrigger += 1
+              }
               true
             }
             Key.Back, Key.Escape -> {
@@ -596,7 +648,8 @@ private fun TvFullscreenPhotoViewer(
         } else {
           false
         }
-      },
+      }
+      .testTag("tv_fullscreen_viewer"),
     contentAlignment = Alignment.Center,
   ) {
     val bmp = displayedBitmap
@@ -606,12 +659,6 @@ private fun TvFullscreenPhotoViewer(
         contentDescription = item.displayName,
         contentScale = ContentScale.Fit,
         modifier = Modifier.fillMaxSize(),
-      )
-    } else if (isLoadingFull) {
-      Text(
-        text = stringResource(id = R.string.tv_viewer_loading),
-        style = MaterialTheme.typography.headlineSmall,
-        color = Color.White.copy(alpha = 0.85f),
       )
     } else if (viewerError != null) {
       Text(
@@ -623,28 +670,63 @@ private fun TvFullscreenPhotoViewer(
       )
     }
 
-    Surface(
-      colors = SurfaceDefaults.colors(containerColor = Color.Black.copy(alpha = 0.6f)),
-      shape = RoundedCornerShape(12.dp),
+    // Informations affichées uniquement après appui sur OK, masquées automatiquement après 3 s.
+    AnimatedVisibility(
+      visible = showInfoOverlay,
+      enter = fadeIn(animationSpec = tween(durationMillis = 180)),
+      exit = fadeOut(animationSpec = tween(durationMillis = 350)),
       modifier = Modifier
-        .align(Alignment.TopStart)
-        .padding(24.dp),
+        .align(Alignment.BottomCenter)
+        .fillMaxWidth()
+        .testTag("tv_viewer_info_overlay"),
     ) {
-      Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-        Text(
-          text = item.displayName,
-          style = MaterialTheme.typography.bodyLarge,
-          color = Color.White,
-        )
-        Text(
-          text = if (item.type == MediaType.VIDEO) {
-            stringResource(id = R.string.tv_viewer_video_notice)
-          } else {
-            stringResource(id = R.string.tv_viewer_hint)
-          },
-          style = MaterialTheme.typography.bodyMedium,
-          color = Color.White.copy(alpha = 0.78f),
-        )
+      val dateLabel = remember(item.dateTakenMillis) {
+        if (item.dateTakenMillis > 0L) {
+          SimpleDateFormat("d MMM yyyy", Locale.FRANCE).format(Date(item.dateTakenMillis))
+        } else {
+          ""
+        }
+      }
+      val metaParts = buildList {
+        add(stringResource(id = R.string.tv_viewer_counter, currentIndex + 1, items.size))
+        if (item.albumName.isNotBlank()) add(item.albumName)
+        if (dateLabel.isNotBlank()) add(dateLabel)
+        if (currentClockText.isNotBlank()) add(currentClockText)
+      }
+
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .background(
+            Brush.verticalGradient(
+              colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f)),
+            )
+          )
+          .padding(horizontal = 40.dp, vertical = 28.dp),
+      ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          Text(
+            text = item.displayName,
+            style = MaterialTheme.typography.headlineSmall,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Text(
+            text = metaParts.joinToString("  •  "),
+            style = MaterialTheme.typography.bodyLarge,
+            color = Color.White.copy(alpha = 0.88f),
+          )
+          Text(
+            text = if (item.type == MediaType.VIDEO) {
+              stringResource(id = R.string.tv_viewer_video_notice)
+            } else {
+              stringResource(id = R.string.tv_viewer_hint)
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = Color.White.copy(alpha = 0.65f),
+          )
+        }
       }
     }
   }

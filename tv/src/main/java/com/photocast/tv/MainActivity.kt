@@ -5,6 +5,9 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -43,6 +46,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -88,15 +92,31 @@ class MainActivity : ComponentActivity() {
 
   private val serverState = mutableStateOf<TvPairingState>(TvPairingState.Waiting)
   private val localAddressLabel = mutableStateOf<String?>(null)
+  private var isImmersiveViewerActive: Boolean = false
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      window.attributes = window.attributes.apply {
+        layoutInDisplayCutoutMode =
+          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+      }
+    }
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     cacheManager.purgeAll()
     nsdAdvertiser = TvNsdAdvertiser(this)
 
     setContent {
       PhotoCastTvTheme {
+        val rootView = LocalView.current
+        DisposableEffect(rootView) {
+          rootView.keepScreenOn = true
+          onDispose {
+            rootView.keepScreenOn = false
+          }
+        }
+
         val currentServer = pairingServer
         val liveState by if (currentServer != null) {
           currentServer.state.collectAsStateWithLifecycle()
@@ -154,8 +174,14 @@ class MainActivity : ComponentActivity() {
           onOpenJournal = { showJournal = true },
           onCloseJournal = { showJournal = false },
           onClearLogs = { PhotoCastLog.clear() },
+          onFullscreenChanged = { active ->
+            isImmersiveViewerActive = active
+            applyImmersiveSystemBars(active)
+          },
           onDisconnect = {
             showJournal = false
+            isImmersiveViewerActive = false
+            applyImmersiveSystemBars(false)
             activeMediaClient?.close()
             pairingServer?.disconnectCurrentPhone()
             cacheManager.purgeAll()
@@ -170,6 +196,21 @@ class MainActivity : ComponentActivity() {
     startLocalServer()
   }
 
+  override fun onResume() {
+    super.onResume()
+    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    if (isImmersiveViewerActive) {
+      applyImmersiveSystemBars(true)
+    }
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (hasFocus && isImmersiveViewerActive) {
+      applyImmersiveSystemBars(true)
+    }
+  }
+
   override fun onStop() {
     stopLocalServer()
     cacheManager.purgeAll()
@@ -180,6 +221,17 @@ class MainActivity : ComponentActivity() {
     stopLocalServer()
     cacheManager.purgeAll()
     super.onDestroy()
+  }
+
+  private fun applyImmersiveSystemBars(immersive: Boolean) {
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    if (immersive) {
+      controller.systemBarsBehavior =
+        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+      controller.hide(WindowInsetsCompat.Type.systemBars())
+    } else {
+      controller.show(WindowInsetsCompat.Type.systemBars())
+    }
   }
 
   private fun startLocalServer() {
@@ -219,6 +271,7 @@ private fun TvPairingScreen(
   onOpenJournal: () -> Unit,
   onCloseJournal: () -> Unit,
   onClearLogs: () -> Unit,
+  onFullscreenChanged: (Boolean) -> Unit,
   onDisconnect: () -> Unit,
 ) {
   val bgBrush = Brush.horizontalGradient(
@@ -263,6 +316,7 @@ private fun TvPairingScreen(
               phoneName = pairingState.phoneName,
               mediaClient = mediaClient,
               onOpenJournal = onOpenJournal,
+              onFullscreenChanged = onFullscreenChanged,
               onDisconnect = onDisconnect,
             )
           } else {
