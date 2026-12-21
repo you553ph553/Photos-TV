@@ -69,6 +69,14 @@ class TvMediaClient(
   private val client: OkHttpClient = buildPinnedOkHttpClient(identity, pinnedPhoneFingerprint)
   private var activeWebSocket: WebSocket? = null
 
+  /** Client OkHttp TLS 1.3 épinglé réutilisé pour le streaming vidéo Media3 (keep-alive partagé). */
+  val httpClient: OkHttpClient
+    get() = client
+
+  fun videoUrl(itemId: Long): String = "$baseUrl/api/video/$itemId"
+
+  fun authHeaders(): Map<String, String> = mapOf(PairingProtocol.TOKEN_HEADER to sessionToken)
+
   suspend fun fetchAlbums(): List<AlbumInfo> {
     val url = "$baseUrl/api/albums"
     val request = authenticatedRequest(url).build()

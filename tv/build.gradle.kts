@@ -70,6 +70,9 @@ dependencies {
   implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.androidx.tv.material)
   implementation(libs.androidx.tv.foundation)
+  implementation(libs.androidx.media3.exoplayer)
+  implementation(libs.androidx.media3.ui)
+  implementation(libs.androidx.media3.datasource.okhttp)
   implementation(libs.kotlinx.coroutines.android)
 
   debugImplementation(libs.androidx.compose.ui.tooling)

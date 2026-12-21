@@ -362,10 +362,16 @@ class PhoneMediaServer(
     }
     handle.inputStream.use { stream ->
       val total = handle.totalLength
+      if (total <= 0L) {
+        PhotoCastLog.warn("Serveur HTTPS", "Vidéo id=$id ignorée (taille inconnue ou nulle)")
+        sendSimple(output, 404, "Not Found", "text/plain", "Taille vidéo invalide", close = !keepAlive)
+        return 404
+      }
       val connHeader = if (keepAlive) "keep-alive" else "close"
       val parsedRange = if (!rangeHeader.isNullOrBlank()) HttpRangeParser.parse(rangeHeader, total) else null
 
       if (!rangeHeader.isNullOrBlank() && parsedRange == null) {
+        PhotoCastLog.warn("Serveur HTTPS", "Vidéo id=$id Range invalide : $rangeHeader / $total")
         val headers = buildString {
           append("HTTP/1.1 416 Range Not Satisfiable\r\n")
           append("Content-Range: bytes */$total\r\n")
@@ -379,6 +385,10 @@ class PhoneMediaServer(
       }
 
       if (parsedRange != null) {
+        PhotoCastLog.info(
+          "Serveur HTTPS",
+          "Vidéo id=$id Range ${parsedRange.start}-${parsedRange.endInclusive}/$total (${handle.contentType})",
+        )
         val headerText = buildString {
           append("HTTP/1.1 206 Partial Content\r\n")
           append("Content-Type: ${handle.contentType}\r\n")

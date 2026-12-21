@@ -66,6 +66,7 @@ class MediaServerPerformanceTest {
 
     override fun openVideoStream(id: Long): VideoStreamHandle? {
       if (id == 999L) return null
+      if (id == 998L) return VideoStreamHandle(ByteArrayInputStream(ByteArray(0)), 0L, "video/mp4")
       return VideoStreamHandle(ByteArrayInputStream(sampleVideoBytes), sampleVideoBytes.size.toLong(), "video/mp4")
     }
   }
@@ -118,11 +119,21 @@ class MediaServerPerformanceTest {
       assertEquals("1920×1080", photo.metrics.resolutionLabel)
       assertEquals(2048, photo.bytes.size)
 
-      // 4) Vidéo en streaming direct HTTP Range (206 Partial Content)
+      // 4) Vidéo en streaming direct HTTP Range (206 Partial Content) + helpers Media3
       val (status, slice) = client.fetchVideoRange(itemId = 1L, startByte = 100L, endByte = 299L)
       assertEquals(206, status)
       assertEquals(200, slice.size)
       assertArrayEquals(sampleVideoBytes.copyOfRange(100, 300), slice)
+      assertEquals("${client.baseUrl}/api/video/1", client.videoUrl(1L))
+      assertEquals(token, client.authHeaders()["X-PhotoCast-Token"])
+
+      // 4b) Vidéo de taille nulle -> 404 propre (jamais de Content-Length: 0 invalide)
+      val (zeroStatus, _) = client.fetchVideoRange(itemId = 998L, startByte = 0L, endByte = 15L)
+      assertEquals(404, zeroStatus)
+
+      // 4c) Plage Range hors limites -> 416
+      val (badRangeStatus, _) = client.fetchVideoRange(itemId = 1L, startByte = 5000L, endByte = 6000L)
+      assertEquals(416, badRangeStatus)
 
       // 5) Rejet strict si jeton de session invalide
       val unauthorizedFailed = runCatching { badTokenClient.fetchMediaPage() }.isFailure

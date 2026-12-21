@@ -188,14 +188,39 @@ class MediaStoreMediaProvider(
   }
 
   override fun openVideoStream(id: Long): VideoStreamHandle? {
-    val item = findAllowedItem(id) ?: return null
+    val item = findAllowedItem(id) ?: run {
+      PhotoCastLog.warn("MediaStore", "Vidéo id=$id introuvable ou hors albums partagés.")
+      return null
+    }
     if (item.type != MediaType.VIDEO) return null
     val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
-    val pfd = runCatching { resolver.openFileDescriptor(uri, "r") }.getOrNull() ?: return null
+    val pfd = runCatching { resolver.openFileDescriptor(uri, "r") }
+      .onFailure { err ->
+        PhotoCastLog.error("MediaStore", "Ouverture vidéo id=$id impossible", err)
+      }
+      .getOrNull() ?: return null
     val length = pfd.statSize.takeIf { it > 0L } ?: item.sizeBytes
+    if (length <= 0L) {
+      runCatching { pfd.close() }
+      PhotoCastLog.warn("MediaStore", "Vidéo id=$id ignorée : taille nulle ou inconnue.")
+      return null
+    }
     val stream = FileInputStream(pfd.fileDescriptor)
     return VideoStreamHandle(
       inputStream = object : java.io.FilterInputStream(stream) {
+        override fun skip(n: Long): Long {
+          if (n <= 0L) return 0L
+          return runCatching {
+            val channel = stream.channel
+            val current = channel.position()
+            val target = (current + n).coerceAtMost(length)
+            channel.position(target)
+            target - current
+          }.getOrElse {
+            super.skip(n)
+          }
+        }
+
         override fun close() {
           try {
             super.close()

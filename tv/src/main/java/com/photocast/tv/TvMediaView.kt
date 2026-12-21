@@ -117,6 +117,8 @@ fun TvConnectedMediaScreen(
   var selectedIndex by remember(mediaClient) { mutableIntStateOf(-1) }
   var showMetrics by remember { mutableStateOf(false) }
   var refreshTrigger by remember { mutableIntStateOf(0) }
+  var remotePlaybackSignal by remember { mutableStateOf<Pair<Int, RemotePlaybackAction>?>(null) }
+  var remoteSignalCounter by remember { mutableIntStateOf(0) }
 
   val isFullscreen = selectedIndex in items.indices
   DisposableEffect(isFullscreen) {
@@ -142,8 +144,18 @@ fun TvConnectedMediaScreen(
           RemoteCommand.MEDIA_UPDATED -> refreshTrigger += 1
           RemoteCommand.TOGGLE_METRICS -> showMetrics = !showMetrics
           RemoteCommand.DISCONNECT -> onDisconnect()
-          RemoteCommand.PLAY -> if (selectedIndex < 0 && items.isNotEmpty()) selectedIndex = 0
-          RemoteCommand.PAUSE -> Unit
+          RemoteCommand.PLAY -> {
+            if (selectedIndex < 0 && items.isNotEmpty()) {
+              selectedIndex = 0
+            } else {
+              remoteSignalCounter += 1
+              remotePlaybackSignal = remoteSignalCounter to RemotePlaybackAction.PLAY
+            }
+          }
+          RemoteCommand.PAUSE -> {
+            remoteSignalCounter += 1
+            remotePlaybackSignal = remoteSignalCounter to RemotePlaybackAction.PAUSE
+          }
         }
       }
     }
@@ -174,19 +186,40 @@ fun TvConnectedMediaScreen(
         prefetcher.cancelAll()
         selectedIndex = -1
       }
-      TvFullscreenPhotoViewer(
-        items = items,
-        currentIndex = selectedIndex,
-        mediaClient = mediaClient,
-        prefetcher = prefetcher,
-        tvWidth = tvWidth,
-        tvHeight = tvHeight,
-        onChangeIndex = { next -> selectedIndex = next },
-        onClose = {
-          prefetcher.cancelAll()
-          selectedIndex = -1
-        },
-      )
+      val activeItem = items[selectedIndex]
+      if (activeItem.type == MediaType.VIDEO) {
+        TvFullscreenVideoPlayer(
+          item = activeItem,
+          currentIndex = selectedIndex,
+          totalCount = items.size,
+          mediaClient = mediaClient,
+          remotePlaybackSignal = remotePlaybackSignal,
+          onPreviousItem = {
+            if (selectedIndex > 0) selectedIndex -= 1
+          },
+          onNextItem = {
+            if (selectedIndex < items.lastIndex) selectedIndex += 1
+          },
+          onClose = {
+            prefetcher.cancelAll()
+            selectedIndex = -1
+          },
+        )
+      } else {
+        TvFullscreenPhotoViewer(
+          items = items,
+          currentIndex = selectedIndex,
+          mediaClient = mediaClient,
+          prefetcher = prefetcher,
+          tvWidth = tvWidth,
+          tvHeight = tvHeight,
+          onChangeIndex = { next -> selectedIndex = next },
+          onClose = {
+            prefetcher.cancelAll()
+            selectedIndex = -1
+          },
+        )
+      }
     } else {
       Column(
         modifier = Modifier
@@ -718,11 +751,7 @@ private fun TvFullscreenPhotoViewer(
             color = Color.White.copy(alpha = 0.88f),
           )
           Text(
-            text = if (item.type == MediaType.VIDEO) {
-              stringResource(id = R.string.tv_viewer_video_notice)
-            } else {
-              stringResource(id = R.string.tv_viewer_hint)
-            },
+            text = stringResource(id = R.string.tv_viewer_hint),
             style = MaterialTheme.typography.bodyMedium,
             color = Color.White.copy(alpha = 0.65f),
           )

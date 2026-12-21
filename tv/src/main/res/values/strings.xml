@@ -21,7 +21,11 @@
     <string name="tv_tile_error">Erreur</string>
     <string name="tv_viewer_loading">Chargement de la photo…</string>
     <string name="tv_viewer_error">Erreur de chargement : %1$s</string>
-    <string name="tv_viewer_video_notice">Aperçu vidéo • Lecture complète à l’étape suivante</string>
+    <string name="tv_viewer_video_loading">Chargement de la vidéo…</string>
+    <string name="tv_viewer_video_error">Impossible de lire la vidéo : %1$s</string>
+    <string name="tv_viewer_video_hint">OK : Lecture/Pause • Gauche/Droite : ±10 s • Haut/Bas : préc./suiv. • Retour : grille</string>
+    <string name="tv_viewer_video_paused">En pause</string>
+    <string name="tv_viewer_video_playing">Lecture</string>
     <string name="tv_action_refresh">Actualiser</string>
     <string name="tv_action_retry">Réessayer</string>
     <string name="tv_action_metrics">Mode test</string>
