@@ -1,17 +1,32 @@
 <resources>
     <string name="app_name">PhotoCast</string>
-    <string name="phone_role">Application Téléphone • Serveur local</string>
-    <string name="badge_local_only">100 % Wi-Fi local</string>
-    <string name="badge_step_one">Étape 1 prête</string>
-    <string name="section_cache">Cache temporaire dédié</string>
-    <string name="cache_dir_info">Dossier : cacheDir/%1$s</string>
-    <string name="cache_empty_status">Dossier vide (0 o) — purgé au démarrage et à la fermeture.</string>
-    <string name="cache_bytes_status">%1$d o occupés dans le dossier temporaire.</string>
-    <string name="action_purge_cache">Purger le cache</string>
-    <string name="cache_purged_message">Cache temporaire supprimé.</string>
-    <string name="section_next">Prochaine étape (Étape 2)</string>
-    <string name="next_step_desc">Découverte de la TV via mDNS (_photocast._tcp) et appairage sécurisé par code à 6 chiffres (J-PAKE).</string>
-    <string name="section_privacy">Garanties locales</string>
-    <string name="privacy_summary">Aucun cloud, aucun compte, aucune publicité, aucun suivi. Sauvegarde Android désactivée (allowBackup=false).</string>
-    <string name="cd_phone_icon">Icône PhotoCast Téléphone</string>
+    <string name="phone_subtitle">Connectez votre téléphone à votre Google TV</string>
+    <string name="action_search_tv">Rechercher ma TV</string>
+    <string name="action_stop_search">Arrêter la recherche</string>
+    <string name="state_searching">Recherche des TV sur le Wi-Fi local…</string>
+    <string name="state_no_tv_found">Aucune TV trouvée sur ce réseau Wi-Fi.</string>
+    <string name="section_discovered">TV détectées</string>
+    <string name="action_choose_tv">Se connecter</string>
+    <string name="section_manual_ip">Ou saisir l’adresse IP manuellement</string>
+    <string name="manual_ip_label">Adresse IP de la TV</string>
+    <string name="manual_ip_placeholder">192.168.1.42</string>
+    <string name="action_connect_manual">Demander le code</string>
+    <string name="error_invalid_ip">Entrez une adresse IP locale valide (ex. 192.168.1.42).</string>
+    <string name="state_requesting_code">Connexion sécurisée à la TV…</string>
+    <string name="code_screen_title">Code affiché sur %1$s</string>
+    <string name="code_screen_hint">Saisissez les 6 chiffres affichés sur votre téléviseur.</string>
+    <string name="code_field_label">Code à 6 chiffres</string>
+    <string name="code_remaining_time">Valide encore %1$d s</string>
+    <string name="code_attempts_left">%1$d essai(s) restant(s)</string>
+    <string name="action_verify_code">Valider le code</string>
+    <string name="action_new_code">Demander un nouveau code</string>
+    <string name="action_cancel">Annuler</string>
+    <string name="state_verifying">Vérification sécurisée en cours…</string>
+    <string name="state_code_incorrect">Code incorrect. %1$d essai(s) restant(s).</string>
+    <string name="state_code_expired">Code expiré. Demandez un nouveau code.</string>
+    <string name="state_locked_out">Trop d’essais. Réessayez dans %1$d s.</string>
+    <string name="state_connected_title">Connecté</string>
+    <string name="state_connected_subtitle">Session sécurisée TLS 1.3 active avec %1$s</string>
+    <string name="action_disconnect">Déconnecter</string>
+    <string name="cd_phone_icon">Icône PhotoCast</string>
 </resources>

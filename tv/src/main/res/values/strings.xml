@@ -1,14 +1,19 @@
 <resources>
     <string name="app_name">PhotoCast TV</string>
-    <string name="tv_role">Récepteur Google TV / Android TV • Étape 1</string>
-    <string name="badge_local">Wi-Fi local uniquement</string>
-    <string name="tv_status_ready">Application TV prête. La découverte mDNS et le code à 6 chiffres arrivent à l’étape 2.</string>
-    <string name="tv_cache_path">Cache temporaire : cacheDir/%1$s</string>
-    <string name="tv_cache_empty">Cache vide (0 o) — purgé dès que l’app quitte l’écran.</string>
-    <string name="tv_cache_bytes">%1$d o présents dans le cache temporaire.</string>
-    <string name="tv_action_purge">Purger le cache</string>
-    <string name="tv_cache_purged">Cache temporaire effacé.</string>
-    <string name="tv_dpad_hint">Navigation à la télécommande (D-pad) prête.</string>
+    <string name="tv_waiting_title">En attente du téléphone</string>
+    <string name="tv_waiting_hint">Ouvrez PhotoCast sur votre téléphone Android puis appuyez sur « Rechercher ma TV ».</string>
+    <string name="tv_ip_label">Adresse IP : %1$s</string>
+    <string name="tv_ip_unavailable">Wi-Fi local indisponible</string>
+    <string name="tv_code_title">Code d’appairage</string>
+    <string name="tv_code_subtitle">Saisissez ce code sur %1$s</string>
+    <string name="tv_code_remaining">Expire dans %1$d s</string>
+    <string name="tv_code_attempts">%1$d essai(s) restant(s)</string>
+    <string name="tv_locked_title">Appairage bloqué temporairement</string>
+    <string name="tv_locked_hint">Trop d’essais incorrects. Réessayez dans %1$d s.</string>
+    <string name="tv_connected_title">Téléphone connecté</string>
+    <string name="tv_connected_device">Appareil : %1$s</string>
+    <string name="tv_connected_secure">Session sécurisée TLS 1.3 active</string>
+    <string name="tv_action_disconnect">Déconnecter</string>
     <string name="cd_tv_banner">Bannière PhotoCast TV</string>
     <string name="cd_tv_icon">Icône PhotoCast TV</string>
 </resources>

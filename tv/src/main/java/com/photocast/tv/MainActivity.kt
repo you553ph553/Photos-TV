@@ -1,5 +1,6 @@
 package com.photocast.tv
 
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -20,8 +21,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CleaningServices
-import androidx.compose.material.icons.rounded.WifiLock
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.LockClock
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,7 +43,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Border
 import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
@@ -52,60 +59,107 @@ import androidx.tv.material3.SurfaceDefaults
 import androidx.tv.material3.Text
 import com.photocast.shared.PhotoCastCacheManager
 import com.photocast.shared.PhotoCastConstants
+import com.photocast.shared.net.TvPairingServer
+import com.photocast.shared.security.LocalNetworkValidator
+import com.photocast.shared.security.TvPairingState
+import com.photocast.tv.net.TvNsdAdvertiser
 import com.photocast.tv.ui.theme.PhotoCastTvTheme
 import com.photocast.tv.ui.theme.TvEmerald
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
 
   private val cacheManager: PhotoCastCacheManager
     get() = (application as PhotoCastTvApp).cacheManager
 
+  private val tvName: String by lazy {
+    Build.MODEL?.take(28)?.ifBlank { "Google TV" } ?: "Google TV"
+  }
+
+  private var pairingServer: TvPairingServer? = null
+  private var nsdAdvertiser: TvNsdAdvertiser? = null
+
+  private val serverState = mutableStateOf<TvPairingState>(TvPairingState.Waiting)
+  private val localAddressLabel = mutableStateOf<String?>(null)
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     cacheManager.purgeAll()
+    nsdAdvertiser = TvNsdAdvertiser(this)
+
     setContent {
       PhotoCastTvTheme {
-        var cacheBytes by remember { mutableLongStateOf(cacheManager.sizeBytes()) }
-        var purgedNotice by remember { mutableStateOf(false) }
+        val currentServer = pairingServer
+        val liveState by if (currentServer != null) {
+          currentServer.state.collectAsStateWithLifecycle()
+        } else {
+          serverState
+        }
 
-        TvStartScreen(
-          cacheBytes = cacheBytes,
-          purgedNotice = purgedNotice,
-          onPurgeCache = {
+        TvPairingScreen(
+          tvName = tvName,
+          addressLabel = localAddressLabel.value,
+          pairingState = liveState,
+          onDisconnect = {
+            pairingServer?.disconnectCurrentPhone()
             cacheManager.purgeAll()
-            cacheBytes = cacheManager.sizeBytes()
-            purgedNotice = true
           },
         )
       }
     }
   }
 
+  override fun onStart() {
+    super.onStart()
+    startLocalServer()
+  }
+
   override fun onStop() {
-    // Sur TV, purge immédiate dès que l'application quitte l'écran.
+    // Sur TV, déconnexion, arrêt de l'annonce mDNS et purge immédiate dès que l'app quitte l'écran.
+    stopLocalServer()
     cacheManager.purgeAll()
     super.onStop()
   }
 
   override fun onDestroy() {
+    stopLocalServer()
     cacheManager.purgeAll()
     super.onDestroy()
+  }
+
+  private fun startLocalServer() {
+    if (pairingServer != null) return
+    val server = TvPairingServer(
+      tvName = tvName,
+      onSessionEnded = { cacheManager.purgeAll() },
+    )
+    val port = server.start()
+    pairingServer = server
+    serverState.value = server.state.value
+
+    val ip = LocalNetworkValidator.findLocalIpv4Address()
+    localAddressLabel.value = if (ip != null) "$ip:$port" else null
+
+    val serviceName = "${PhotoCastConstants.NSD_SERVICE_NAME_PREFIX} - $tvName"
+    nsdAdvertiser?.start(serviceName, port)
+  }
+
+  private fun stopLocalServer() {
+    nsdAdvertiser?.stop()
+    pairingServer?.stop()
+    pairingServer = null
+    serverState.value = TvPairingState.Waiting
   }
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun TvStartScreen(
-  cacheBytes: Long,
-  purgedNotice: Boolean,
-  onPurgeCache: () -> Unit,
+private fun TvPairingScreen(
+  tvName: String,
+  addressLabel: String?,
+  pairingState: TvPairingState,
+  onDisconnect: () -> Unit,
 ) {
-  val purgeFocusRequester = remember { FocusRequester() }
-
-  LaunchedEffect(Unit) {
-    purgeFocusRequester.requestFocus()
-  }
-
   val bgBrush = Brush.horizontalGradient(
     colors = listOf(
       MaterialTheme.colorScheme.background,
@@ -121,146 +175,275 @@ private fun TvStartScreen(
       .padding(horizontal = 56.dp, vertical = 40.dp),
     contentAlignment = Alignment.Center,
   ) {
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(48.dp),
-      verticalAlignment = Alignment.CenterVertically,
+    when (pairingState) {
+      is TvPairingState.Waiting -> TvWaitingContent(
+        tvName = tvName,
+        addressLabel = addressLabel,
+      )
+      is TvPairingState.ShowingCode -> TvCodeContent(state = pairingState)
+      is TvPairingState.LockedOut -> TvLockedContent(state = pairingState)
+      is TvPairingState.Connected -> TvConnectedContent(
+        state = pairingState,
+        onDisconnect = onDisconnect,
+      )
+    }
+  }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun TvWaitingContent(
+  tvName: String,
+  addressLabel: String?,
+) {
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.spacedBy(48.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Column(
+      modifier = Modifier.weight(1.1f),
+      verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-      Column(
-        modifier = Modifier.weight(1.1f),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
       ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-          Image(
-            painter = painterResource(id = R.drawable.icon),
-            contentDescription = stringResource(id = R.string.cd_tv_icon),
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-              .size(64.dp)
-              .clip(RoundedCornerShape(16.dp)),
-          )
-          Column {
-            Text(
-              text = stringResource(id = R.string.app_name),
-              style = MaterialTheme.typography.displaySmall,
-              color = MaterialTheme.colorScheme.onBackground,
-            )
-            Text(
-              text = stringResource(id = R.string.tv_role),
-              style = MaterialTheme.typography.bodyMedium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-        }
-
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.WifiLock,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(20.dp),
-          )
-          Text(
-            text = stringResource(id = R.string.badge_local),
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.primary,
-          )
-        }
-
-        Text(
-          text = stringResource(id = R.string.tv_status_ready),
-          style = MaterialTheme.typography.bodyLarge,
-          color = MaterialTheme.colorScheme.onBackground,
+        Image(
+          painter = painterResource(id = R.drawable.icon),
+          contentDescription = stringResource(id = R.string.cd_tv_icon),
+          contentScale = ContentScale.Crop,
+          modifier = Modifier
+            .size(64.dp)
+            .clip(RoundedCornerShape(16.dp)),
         )
-
-        Surface(
-          colors = SurfaceDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-          shape = RoundedCornerShape(16.dp),
-          border = Border(BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f))),
-        ) {
-          Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            Text(
-              text = stringResource(
-                id = R.string.tv_cache_path,
-                PhotoCastConstants.TEMP_CACHE_DIR_NAME,
-              ),
-              style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-              color = MaterialTheme.colorScheme.secondary,
-            )
-            Text(
-              text = if (cacheBytes == 0L) {
-                stringResource(id = R.string.tv_cache_empty)
-              } else {
-                stringResource(id = R.string.tv_cache_bytes, cacheBytes)
-              },
-              style = MaterialTheme.typography.bodyMedium,
-              color = TvEmerald,
-            )
-            if (purgedNotice) {
-              Text(
-                text = stringResource(id = R.string.tv_cache_purged),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-              )
-            }
-          }
-        }
-
-        Spacer(modifier = Modifier.height(4.dp))
-
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-          Button(
-            onClick = onPurgeCache,
-            colors = ButtonDefaults.colors(
-              containerColor = MaterialTheme.colorScheme.primary,
-              contentColor = MaterialTheme.colorScheme.onPrimary,
-              focusedContainerColor = MaterialTheme.colorScheme.onBackground,
-              focusedContentColor = MaterialTheme.colorScheme.background,
-            ),
-            modifier = Modifier
-              .focusRequester(purgeFocusRequester)
-              .testTag("tv_purge_cache_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.CleaningServices,
-              contentDescription = null,
-              modifier = Modifier.size(20.dp),
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-              text = stringResource(id = R.string.tv_action_purge),
-              style = MaterialTheme.typography.labelLarge,
-            )
-          }
-
+        Column {
           Text(
-            text = stringResource(id = R.string.tv_dpad_hint),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            text = tvName,
+            style = MaterialTheme.typography.displaySmall,
+            color = MaterialTheme.colorScheme.onBackground,
+          )
+          Text(
+            text = stringResource(id = R.string.tv_waiting_title),
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.primary,
           )
         }
       }
 
-      Image(
-        painter = painterResource(id = R.drawable.banner),
-        contentDescription = stringResource(id = R.string.cd_tv_banner),
-        contentScale = ContentScale.Crop,
-        modifier = Modifier
-          .weight(0.9f)
-          .aspectRatio(16f / 9f)
-          .clip(RoundedCornerShape(20.dp)),
+      Text(
+        text = stringResource(id = R.string.tv_waiting_hint),
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+
+      Surface(
+        colors = SurfaceDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        shape = RoundedCornerShape(16.dp),
+        border = Border(BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f))),
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Wifi,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.secondary,
+            modifier = Modifier.size(22.dp),
+          )
+          Text(
+            text = if (addressLabel != null) {
+              stringResource(id = R.string.tv_ip_label, addressLabel)
+            } else {
+              stringResource(id = R.string.tv_ip_unavailable)
+            },
+            style = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onBackground,
+          )
+        }
+      }
+    }
+
+    Image(
+      painter = painterResource(id = R.drawable.banner),
+      contentDescription = stringResource(id = R.string.cd_tv_banner),
+      contentScale = ContentScale.Crop,
+      modifier = Modifier
+        .weight(0.9f)
+        .aspectRatio(16f / 9f)
+        .clip(RoundedCornerShape(20.dp)),
+    )
+  }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun TvCodeContent(state: TvPairingState.ShowingCode) {
+  var remainingSeconds by remember(state.expiresAtMillis) {
+    mutableLongStateOf(
+      ((state.expiresAtMillis - System.currentTimeMillis() + 999L) / 1000L).coerceAtLeast(0L)
+    )
+  }
+
+  LaunchedEffect(state.expiresAtMillis) {
+    while (remainingSeconds > 0L) {
+      delay(250L)
+      remainingSeconds = ((state.expiresAtMillis - System.currentTimeMillis() + 999L) / 1000L)
+        .coerceAtLeast(0L)
+    }
+  }
+
+  val formattedCode = if (state.code.length == 6) {
+    "${state.code.substring(0, 3)}  ${state.code.substring(3, 6)}"
+  } else {
+    state.code
+  }
+
+  Column(
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(20.dp),
+  ) {
+    Text(
+      text = stringResource(id = R.string.tv_code_title),
+      style = MaterialTheme.typography.headlineSmall,
+      color = MaterialTheme.colorScheme.primary,
+    )
+    Text(
+      text = stringResource(id = R.string.tv_code_subtitle, state.phoneName),
+      style = MaterialTheme.typography.bodyLarge,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+
+    Surface(
+      colors = SurfaceDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+      shape = RoundedCornerShape(28.dp),
+      border = Border(BorderStroke(2.dp, MaterialTheme.colorScheme.primary)),
+    ) {
+      Text(
+        text = formattedCode,
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Bold,
+        fontSize = 72.sp,
+        letterSpacing = 6.sp,
+        color = MaterialTheme.colorScheme.onBackground,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.padding(horizontal = 48.dp, vertical = 28.dp),
+      )
+    }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+      Text(
+        text = stringResource(id = R.string.tv_code_remaining, remainingSeconds),
+        style = MaterialTheme.typography.headlineSmall,
+        color = MaterialTheme.colorScheme.secondary,
+      )
+      Text(
+        text = stringResource(id = R.string.tv_code_attempts, state.attemptsRemaining),
+        style = MaterialTheme.typography.headlineSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+  }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun TvLockedContent(state: TvPairingState.LockedOut) {
+  var remainingSeconds by remember(state.lockedUntilMillis) {
+    mutableLongStateOf(
+      ((state.lockedUntilMillis - System.currentTimeMillis() + 999L) / 1000L).coerceAtLeast(0L)
+    )
+  }
+
+  LaunchedEffect(state.lockedUntilMillis) {
+    while (remainingSeconds > 0L) {
+      delay(250L)
+      remainingSeconds = ((state.lockedUntilMillis - System.currentTimeMillis() + 999L) / 1000L)
+        .coerceAtLeast(0L)
+    }
+  }
+
+  Column(
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(16.dp),
+  ) {
+    Icon(
+      imageVector = Icons.Rounded.LockClock,
+      contentDescription = null,
+      tint = MaterialTheme.colorScheme.primary,
+      modifier = Modifier.size(64.dp),
+    )
+    Text(
+      text = stringResource(id = R.string.tv_locked_title),
+      style = MaterialTheme.typography.displaySmall,
+      color = MaterialTheme.colorScheme.onBackground,
+    )
+    Text(
+      text = stringResource(id = R.string.tv_locked_hint, remainingSeconds),
+      style = MaterialTheme.typography.bodyLarge,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+  }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun TvConnectedContent(
+  state: TvPairingState.Connected,
+  onDisconnect: () -> Unit,
+) {
+  val disconnectFocus = remember { FocusRequester() }
+  LaunchedEffect(Unit) { disconnectFocus.requestFocus() }
+
+  Column(
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(18.dp),
+  ) {
+    Icon(
+      imageVector = Icons.Rounded.CheckCircle,
+      contentDescription = null,
+      tint = TvEmerald,
+      modifier = Modifier.size(72.dp),
+    )
+    Text(
+      text = stringResource(id = R.string.tv_connected_title),
+      style = MaterialTheme.typography.displaySmall,
+      color = TvEmerald,
+    )
+    Text(
+      text = stringResource(id = R.string.tv_connected_device, state.phoneName),
+      style = MaterialTheme.typography.headlineSmall,
+      color = MaterialTheme.colorScheme.onBackground,
+    )
+    Text(
+      text = stringResource(id = R.string.tv_connected_secure),
+      style = MaterialTheme.typography.bodyLarge,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(modifier = Modifier.height(8.dp))
+    Button(
+      onClick = onDisconnect,
+      colors = ButtonDefaults.colors(
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = MaterialTheme.colorScheme.onBackground,
+        focusedContainerColor = MaterialTheme.colorScheme.primary,
+        focusedContentColor = MaterialTheme.colorScheme.onPrimary,
+      ),
+      modifier = Modifier
+        .focusRequester(disconnectFocus)
+        .testTag("tv_disconnect_button"),
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.LinkOff,
+        contentDescription = null,
+        modifier = Modifier.size(20.dp),
+      )
+      Spacer(modifier = Modifier.width(8.dp))
+      Text(
+        text = stringResource(id = R.string.tv_action_disconnect),
+        style = MaterialTheme.typography.labelLarge,
       )
     }
   }

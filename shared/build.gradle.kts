@@ -18,8 +18,11 @@ android {
 }
 
 dependencies {
-  implementation(libs.androidx.core.ktx)
-  implementation(libs.kotlinx.coroutines.core)
+  api(libs.androidx.core.ktx)
+  api(libs.kotlinx.coroutines.core)
+  api(libs.bouncycastle.bcprov)
+  api(libs.bouncycastle.bcpkix)
+  api(libs.gson)
 
   testImplementation(libs.junit)
 }
