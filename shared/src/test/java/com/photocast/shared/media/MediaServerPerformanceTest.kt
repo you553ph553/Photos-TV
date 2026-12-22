@@ -45,6 +45,11 @@ class MediaServerPerformanceTest {
     AlbumInfo(id = "album_1", name = "Vacances", count = 6),
   )
 
+  private val sampleMusicBytes = ByteArray(512) { ((it * 7) % 251).toByte() }
+
+  @Volatile
+  private var musicEnabledForTest: Boolean = false
+
   private val fakeProvider = object : PhoneMediaProvider {
     override fun listAlbums(): List<AlbumInfo> = sampleAlbums
 
@@ -69,6 +74,26 @@ class MediaServerPerformanceTest {
       if (id == 998L) return VideoStreamHandle(ByteArrayInputStream(ByteArray(0)), 0L, "video/mp4")
       return VideoStreamHandle(ByteArrayInputStream(sampleVideoBytes), sampleVideoBytes.size.toLong(), "video/mp4")
     }
+
+    override fun getMusicInfo(): MusicTrackInfo =
+      if (musicEnabledForTest) {
+        MusicTrackInfo(
+          available = true,
+          displayName = "souvenirs.mp3",
+          mimeType = "audio/mpeg",
+          sizeBytes = sampleMusicBytes.size.toLong(),
+          version = 1L,
+        )
+      } else {
+        MusicTrackInfo(available = false, version = 0L)
+      }
+
+    override fun openMusicStream(): VideoStreamHandle? =
+      if (musicEnabledForTest) {
+        VideoStreamHandle(ByteArrayInputStream(sampleMusicBytes), sampleMusicBytes.size.toLong(), "audio/mpeg")
+      } else {
+        null
+      }
   }
 
   @Test
@@ -134,6 +159,22 @@ class MediaServerPerformanceTest {
       // 4c) Plage Range hors limites -> 416
       val (badRangeStatus, _) = client.fetchVideoRange(itemId = 1L, startByte = 5000L, endByte = 6000L)
       assertEquals(416, badRangeStatus)
+
+      // 4d) Musique du diaporama : absente -> 404, présente -> info + Range 206
+      musicEnabledForTest = false
+      assertFalse(client.fetchMusicInfo().available)
+      val (missingMusicStatus, _) = client.fetchMusicRange(0L, 63L)
+      assertEquals(404, missingMusicStatus)
+
+      musicEnabledForTest = true
+      val musicInfo = client.fetchMusicInfo()
+      assertTrue(musicInfo.available)
+      assertEquals("souvenirs.mp3", musicInfo.displayName)
+      assertEquals("${client.baseUrl}/api/music", client.musicUrl())
+      val (musicStatus, musicSlice) = client.fetchMusicRange(32L, 95L)
+      assertEquals(206, musicStatus)
+      assertEquals(64, musicSlice.size)
+      assertArrayEquals(sampleMusicBytes.copyOfRange(32, 96), musicSlice)
 
       // 5) Rejet strict si jeton de session invalide
       val unauthorizedFailed = runCatching { badTokenClient.fetchMediaPage() }.isFailure

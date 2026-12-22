@@ -5,10 +5,14 @@ import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -34,7 +38,6 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -52,6 +55,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -79,8 +83,10 @@ import com.photocast.shared.PhotoCastConstants
 import com.photocast.shared.media.LoadMetrics
 import com.photocast.shared.media.MediaItem
 import com.photocast.shared.media.MediaType
+import com.photocast.shared.media.MusicTrackInfo
 import com.photocast.shared.media.PhotoPrefetcher
 import com.photocast.shared.media.RemoteCommand
+import com.photocast.shared.media.SlideshowTransition
 import com.photocast.shared.media.TvMediaClient
 import com.photocast.tv.ui.theme.TvEmerald
 import com.photocast.tv.ui.theme.TvFavoriteRose
@@ -114,11 +120,16 @@ fun TvConnectedMediaScreen(
   var isLoadingList by remember(mediaClient) { mutableStateOf(true) }
   var listError by remember(mediaClient) { mutableStateOf<String?>(null) }
   var refreshTrigger by remember(mediaClient) { mutableIntStateOf(0) }
+  var musicRefreshTrigger by remember(mediaClient) { mutableIntStateOf(0) }
+  var musicInfo by remember(mediaClient) { mutableStateOf(MusicTrackInfo()) }
 
   // Navigation latérale & filtres actifs
   var activeSection by remember(mediaClient) { mutableStateOf(TvNavSection.HOME) }
   var activeGroup by remember(mediaClient) { mutableStateOf<MediaGroup?>(null) }
   var focusedHeroItem by remember(mediaClient) { mutableStateOf<MediaItem?>(null) }
+
+  // Configuration du diaporama (PARTIE 3)
+  var slideshowConfig by remember(mediaClient) { mutableStateOf(TvSlideshowConfig()) }
 
   // Favoris en mémoire pour la session (effacés automatiquement à la déconnexion)
   var sessionFavoriteIds by remember(mediaClient) { mutableStateOf<Set<Long>>(emptySet()) }
@@ -128,6 +139,7 @@ fun TvConnectedMediaScreen(
   var viewerItems by remember(mediaClient) { mutableStateOf<List<MediaItem>>(emptyList()) }
   var viewerIndex by remember(mediaClient) { mutableIntStateOf(-1) }
   var isSlideshowActive by remember(mediaClient) { mutableStateOf(false) }
+  var slideshowPlaying by remember(mediaClient) { mutableStateOf(false) }
 
   var showMetrics by remember { mutableStateOf(false) }
   var remotePlaybackSignal by remember { mutableStateOf<Pair<Int, RemotePlaybackAction>?>(null) }
@@ -139,11 +151,30 @@ fun TvConnectedMediaScreen(
   val groupGridState = rememberLazyGridState()
 
   val isFullscreen = viewerIndex in viewerItems.indices
+  val activeFullscreenItem = if (isFullscreen) viewerItems[viewerIndex] else null
+  val isVideoPlayingNow = activeFullscreenItem?.type == MediaType.VIDEO
+
   DisposableEffect(isFullscreen) {
     onFullscreenChanged(isFullscreen)
     onDispose {
       if (isFullscreen) onFullscreenChanged(false)
     }
+  }
+
+  // Musique de fond : active uniquement pendant le diaporama photo, coupée automatiquement pendant les vidéos !
+  val shouldPlaySlideshowMusic = isSlideshowActive &&
+    isFullscreen &&
+    !isVideoPlayingNow &&
+    slideshowPlaying &&
+    slideshowConfig.musicEnabled &&
+    musicInfo.available
+
+  if (isSlideshowActive && isFullscreen) {
+    SlideshowMusicEffect(
+      mediaClient = mediaClient,
+      musicInfo = musicInfo,
+      shouldPlay = shouldPlaySlideshowMusic,
+    )
   }
 
   val latestMetrics by mediaClient.latestMetrics.collectAsStateWithLifecycle()
@@ -167,16 +198,23 @@ fun TvConnectedMediaScreen(
     lastViewedItemId = item.id
     viewerItems = safeList
     viewerIndex = idx
-    isSlideshowActive = slideshow && item.type == MediaType.PHOTO
+    isSlideshowActive = slideshow
+    slideshowPlaying = slideshow
   }
 
-  fun startSlideshow() {
-    val photoList = items.filter { it.type == MediaType.PHOTO }
-    if (photoList.isEmpty()) {
+  fun launchConfiguredSlideshow() {
+    val playlist = buildSlideshowPlaylist(
+      items = items,
+      config = slideshowConfig,
+      todayLabel = context.getString(R.string.tv_group_today),
+      thisWeekLabel = context.getString(R.string.tv_group_this_week),
+      unknownDateLabel = context.getString(R.string.tv_group_unknown_date),
+    )
+    if (playlist.isEmpty()) {
       activeSection = TvNavSection.SLIDESHOW
       return
     }
-    openMedia(photoList.first(), photoList, slideshow = true)
+    openMedia(playlist.first(), playlist, slideshow = true)
   }
 
   fun closeViewer() {
@@ -186,6 +224,7 @@ fun TvConnectedMediaScreen(
     prefetcher.cancelAll()
     viewerIndex = -1
     isSlideshowActive = false
+    slideshowPlaying = false
   }
 
   // Commandes temps réel via WebSocket TLS
@@ -210,17 +249,20 @@ fun TvConnectedMediaScreen(
             }
           }
           RemoteCommand.MEDIA_UPDATED -> refreshTrigger += 1
+          RemoteCommand.MUSIC_UPDATED -> musicRefreshTrigger += 1
           RemoteCommand.TOGGLE_METRICS -> showMetrics = !showMetrics
           RemoteCommand.DISCONNECT -> onDisconnect()
           RemoteCommand.PLAY -> {
             if (!isFullscreen && items.isNotEmpty()) {
-              startSlideshow()
+              launchConfiguredSlideshow()
             } else {
+              if (isSlideshowActive) slideshowPlaying = true
               remoteSignalCounter += 1
               remotePlaybackSignal = remoteSignalCounter to RemotePlaybackAction.PLAY
             }
           }
           RemoteCommand.PAUSE -> {
+            if (isSlideshowActive) slideshowPlaying = false
             remoteSignalCounter += 1
             remotePlaybackSignal = remoteSignalCounter to RemotePlaybackAction.PAUSE
           }
@@ -230,6 +272,11 @@ fun TvConnectedMediaScreen(
     onDispose {
       prefetcher.cancelAll()
     }
+  }
+
+  LaunchedEffect(mediaClient, musicRefreshTrigger) {
+    runCatching { mediaClient.fetchMusicInfo() }
+      .onSuccess { info -> musicInfo = info }
   }
 
   LaunchedEffect(mediaClient, refreshTrigger) {
@@ -258,6 +305,7 @@ fun TvConnectedMediaScreen(
       if (viewerIndex !in viewerItems.indices) {
         viewerIndex = -1
         isSlideshowActive = false
+        slideshowPlaying = false
       }
     }.onFailure { err ->
       listError = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
@@ -273,12 +321,11 @@ fun TvConnectedMediaScreen(
   val albumGroups = remember(items) { groupMediaByAlbum(items) }
 
   Box(modifier = Modifier.fillMaxSize()) {
-    if (isFullscreen) {
+    if (isFullscreen && activeFullscreenItem != null) {
       BackHandler { closeViewer() }
-      val activeItem = viewerItems[viewerIndex]
-      if (activeItem.type == MediaType.VIDEO) {
+      if (activeFullscreenItem.type == MediaType.VIDEO) {
         TvFullscreenVideoPlayer(
-          item = activeItem,
+          item = activeFullscreenItem,
           currentIndex = viewerIndex,
           totalCount = viewerItems.size,
           mediaClient = mediaClient,
@@ -287,11 +334,17 @@ fun TvConnectedMediaScreen(
             if (viewerIndex > 0) {
               viewerIndex -= 1
               lastViewedItemId = viewerItems[viewerIndex].id
+            } else if (isSlideshowActive && slideshowConfig.loop && viewerItems.size > 1) {
+              viewerIndex = viewerItems.lastIndex
+              lastViewedItemId = viewerItems[viewerIndex].id
             }
           },
           onNextItem = {
             if (viewerIndex < viewerItems.lastIndex) {
               viewerIndex += 1
+              lastViewedItemId = viewerItems[viewerIndex].id
+            } else if (isSlideshowActive && slideshowConfig.loop && viewerItems.size > 1) {
+              viewerIndex = 0
               lastViewedItemId = viewerItems[viewerIndex].id
             }
           },
@@ -302,13 +355,16 @@ fun TvConnectedMediaScreen(
           items = viewerItems,
           currentIndex = viewerIndex,
           isSlideshow = isSlideshowActive,
-          isFavorite = isItemFavorite(activeItem),
+          slideshowPlaying = slideshowPlaying,
+          slideshowConfig = slideshowConfig,
+          musicInfo = musicInfo,
+          isFavorite = isItemFavorite(activeFullscreenItem),
           mediaClient = mediaClient,
           prefetcher = prefetcher,
           tvWidth = tvWidth,
           tvHeight = tvHeight,
-          remotePlaybackSignal = remotePlaybackSignal,
-          onToggleFavorite = { toggleFavorite(activeItem.id) },
+          onSetSlideshowPlaying = { slideshowPlaying = it },
+          onToggleFavorite = { toggleFavorite(activeFullscreenItem.id) },
           onChangeIndex = { next ->
             viewerIndex = next
             lastViewedItemId = viewerItems[next].id
@@ -323,7 +379,6 @@ fun TvConnectedMediaScreen(
         mediaClient = mediaClient,
       )
 
-      // Gestion propre du bouton Retour
       if (activeGroup != null) {
         BackHandler { activeGroup = null }
       } else if (activeSection != TvNavSection.HOME) {
@@ -335,11 +390,7 @@ fun TvConnectedMediaScreen(
           activeSection = activeSection,
           onSelectSection = { section ->
             activeGroup = null
-            if (section == TvNavSection.SLIDESHOW) {
-              startSlideshow()
-            } else {
-              activeSection = section
-            }
+            activeSection = section
           },
         )
 
@@ -515,7 +566,7 @@ fun TvConnectedMediaScreen(
                     onOpenItem = { item, list -> openMedia(item, list) },
                     onOpenGroup = { activeGroup = it },
                     onToggleFavorite = ::toggleFavorite,
-                    onStartSlideshow = ::startSlideshow,
+                    onStartSlideshow = ::launchConfiguredSlideshow,
                   )
 
                   TvNavSection.PHOTOS -> SectionScaffold(
@@ -620,14 +671,13 @@ fun TvConnectedMediaScreen(
                     title = stringResource(id = R.string.tv_nav_slideshow),
                     subtitle = phoneName,
                   ) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                      TvEmptyStateCard(
-                        message = stringResource(id = R.string.tv_empty_slideshow),
-                        icon = Icons.Rounded.Slideshow,
-                        actionLabel = stringResource(id = R.string.tv_action_refresh),
-                        onAction = { refreshTrigger += 1 },
-                      )
-                    }
+                    TvSlideshowSettingsSection(
+                      items = items,
+                      config = slideshowConfig,
+                      musicInfo = musicInfo,
+                      onUpdateConfig = { slideshowConfig = it },
+                      onStartSlideshow = ::launchConfiguredSlideshow,
+                    )
                   }
 
                   TvNavSection.SETTINGS -> SectionScaffold(
@@ -703,12 +753,15 @@ private fun TvFullscreenPhotoViewer(
   items: List<MediaItem>,
   currentIndex: Int,
   isSlideshow: Boolean,
+  slideshowPlaying: Boolean,
+  slideshowConfig: TvSlideshowConfig,
+  musicInfo: MusicTrackInfo,
   isFavorite: Boolean,
   mediaClient: TvMediaClient,
   prefetcher: PhotoPrefetcher,
   tvWidth: Int,
   tvHeight: Int,
-  remotePlaybackSignal: Pair<Int, RemotePlaybackAction>?,
+  onSetSlideshowPlaying: (Boolean) -> Unit,
   onToggleFavorite: () -> Unit,
   onChangeIndex: (Int) -> Unit,
   onClose: () -> Unit,
@@ -724,7 +777,6 @@ private fun TvFullscreenPhotoViewer(
   var overlayTrigger by remember { mutableIntStateOf(0) }
   var overlayStatusToast by remember { mutableStateOf<String?>(null) }
   var currentClockText by remember { mutableStateOf("") }
-  var slideshowPlaying by remember(isSlideshow) { mutableStateOf(isSlideshow) }
 
   val favAddedMsg = stringResource(id = R.string.tv_favorite_added)
   val favRemovedMsg = stringResource(id = R.string.tv_favorite_removed)
@@ -742,25 +794,26 @@ private fun TvFullscreenPhotoViewer(
     }
   }
 
-  // Avance automatique toutes les 5 s en mode diaporama (avec boucle)
-  LaunchedEffect(isSlideshow, slideshowPlaying, currentIndex, items.size) {
+  // Minuterie configurable du diaporama (3 / 5 / 10 / 30 s) + respect de l'option boucle
+  LaunchedEffect(
+    isSlideshow,
+    slideshowPlaying,
+    currentIndex,
+    items.size,
+    slideshowConfig.intervalSeconds,
+    slideshowConfig.loop,
+  ) {
     if (isSlideshow && slideshowPlaying && items.size > 1) {
-      delay(5_000L)
-      val nextIdx = (currentIndex + 1) % items.size
-      onChangeIndex(nextIdx)
-    }
-  }
-
-  // Commandes Lecture/Pause provenant du téléphone en mode diaporama
-  var lastSignalId by remember { mutableIntStateOf(remotePlaybackSignal?.first ?: 0) }
-  LaunchedEffect(remotePlaybackSignal) {
-    val signal = remotePlaybackSignal ?: return@LaunchedEffect
-    if (signal.first == lastSignalId) return@LaunchedEffect
-    lastSignalId = signal.first
-    if (isSlideshow) {
-      slideshowPlaying = signal.second == RemotePlaybackAction.PLAY
-      showInfoOverlay = true
-      overlayTrigger += 1
+      delay(slideshowConfig.intervalSeconds * 1000L)
+      if (currentIndex < items.lastIndex) {
+        onChangeIndex(currentIndex + 1)
+      } else if (slideshowConfig.loop) {
+        onChangeIndex(0)
+      } else {
+        onSetSlideshowPlaying(false)
+        showInfoOverlay = true
+        overlayTrigger += 1
+      }
     }
   }
 
@@ -796,6 +849,8 @@ private fun TvFullscreenPhotoViewer(
     prefetcher.prefetchAround(items, currentIndex, tvWidth, tvHeight)
   }
 
+  val activeTransition = if (isSlideshow) slideshowConfig.transition else SlideshowTransition.FADE
+
   Box(
     modifier = Modifier
       .fillMaxSize()
@@ -807,7 +862,7 @@ private fun TvFullscreenPhotoViewer(
           when (event.key) {
             Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
               if (isSlideshow) {
-                slideshowPlaying = !slideshowPlaying
+                onSetSlideshowPlaying(!slideshowPlaying)
                 showInfoOverlay = true
                 overlayTrigger += 1
               } else if (showInfoOverlay) {
@@ -829,7 +884,11 @@ private fun TvFullscreenPhotoViewer(
             }
             Key.DirectionRight -> {
               if (items.size > 1) {
-                val next = if (isSlideshow) (currentIndex + 1) % items.size else (currentIndex + 1).coerceAtMost(items.lastIndex)
+                val next = if (isSlideshow && slideshowConfig.loop) {
+                  (currentIndex + 1) % items.size
+                } else {
+                  (currentIndex + 1).coerceAtMost(items.lastIndex)
+                }
                 if (next != currentIndex) onChangeIndex(next)
                 if (showInfoOverlay) overlayTrigger += 1
               }
@@ -837,7 +896,11 @@ private fun TvFullscreenPhotoViewer(
             }
             Key.DirectionLeft -> {
               if (items.size > 1) {
-                val prev = if (isSlideshow) (currentIndex - 1 + items.size) % items.size else (currentIndex - 1).coerceAtLeast(0)
+                val prev = if (isSlideshow && slideshowConfig.loop) {
+                  (currentIndex - 1 + items.size) % items.size
+                } else {
+                  (currentIndex - 1).coerceAtLeast(0)
+                }
                 if (prev != currentIndex) onChangeIndex(prev)
                 if (showInfoOverlay) overlayTrigger += 1
               }
@@ -856,29 +919,84 @@ private fun TvFullscreenPhotoViewer(
       .testTag("tv_fullscreen_viewer"),
     contentAlignment = Alignment.Center,
   ) {
-    Crossfade(
-      targetState = displayedBitmap,
-      animationSpec = tween(durationMillis = if (isSlideshow) 480 else 180),
-      label = "viewer_photo_crossfade",
+    val transitionState = Triple(item.id, displayedBitmap, viewerError)
+    AnimatedContent(
+      targetState = transitionState,
+      transitionSpec = {
+        val dir = if (targetState.first >= initialState.first) 1 else -1
+        when (activeTransition) {
+          SlideshowTransition.NONE -> fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+          SlideshowTransition.SLIDE -> (
+            slideInHorizontally(tween(620)) { w -> w * dir } + fadeIn(tween(420))
+            ) togetherWith (
+            slideOutHorizontally(tween(620)) { w -> -w * dir } + fadeOut(tween(380))
+            )
+          SlideshowTransition.CUBE -> (
+            slideInHorizontally(tween(720)) { w -> w * dir } +
+              scaleIn(tween(720), initialScale = 0.86f) +
+              fadeIn(tween(520))
+            ) togetherWith (
+            slideOutHorizontally(tween(720)) { w -> -w * dir } +
+              fadeOut(tween(520))
+            )
+          SlideshowTransition.KEN_BURNS -> fadeIn(tween(780)) togetherWith fadeOut(tween(680))
+          SlideshowTransition.FADE -> fadeIn(tween(if (isSlideshow) 640 else 180)) togetherWith
+            fadeOut(tween(if (isSlideshow) 520 else 160))
+        }
+      },
+      contentKey = { it.first },
+      label = "viewer_photo_transition",
       modifier = Modifier.fillMaxSize(),
-    ) { bmp ->
+    ) { (slideId, bmp, err) ->
       if (bmp != null) {
+        val kenBurnsProgress = remember(slideId, activeTransition, slideshowConfig.intervalSeconds) {
+          Animatable(0f)
+        }
+        LaunchedEffect(slideId, activeTransition, slideshowPlaying) {
+          if (activeTransition == SlideshowTransition.KEN_BURNS && slideshowPlaying) {
+            kenBurnsProgress.animateTo(
+              targetValue = 1f,
+              animationSpec = tween(
+                durationMillis = (slideshowConfig.intervalSeconds * 1000).coerceAtLeast(3000),
+                easing = LinearEasing,
+              ),
+            )
+          }
+        }
+        val panSign = if ((slideId % 2L) == 0L) 1f else -1f
+        val isCube = activeTransition == SlideshowTransition.CUBE
         Image(
           bitmap = bmp.asImageBitmap(),
           contentDescription = item.displayName,
-          contentScale = ContentScale.Fit,
-          modifier = Modifier.fillMaxSize(),
+          contentScale = if (activeTransition == SlideshowTransition.KEN_BURNS) ContentScale.Crop else ContentScale.Fit,
+          modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+              if (activeTransition == SlideshowTransition.KEN_BURNS) {
+                val p = kenBurnsProgress.value
+                val z = 1.0f + 0.12f * p
+                scaleX = z
+                scaleY = z
+                translationX = panSign * 28f * p
+                translationY = -14f * p
+              }
+              if (isCube) {
+                cameraDistance = 16f * density
+              }
+            },
         )
-      } else if (viewerError != null) {
+      } else if (err != null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
           Text(
-            text = stringResource(id = R.string.tv_viewer_error, viewerError!!),
+            text = stringResource(id = R.string.tv_viewer_error, err),
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.tertiary,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(horizontal = 48.dp),
           )
         }
+      } else {
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black))
       }
     }
 
@@ -892,6 +1010,7 @@ private fun TvFullscreenPhotoViewer(
         .testTag("tv_viewer_info_overlay"),
     ) {
       val dateLabel = remember(item.dateTakenMillis) { formatFrenchDate(item.dateTakenMillis) }
+      val transitionLabel = stringResource(id = slideshowConfig.transition.labelRes())
       val metaParts = buildList {
         if (isSlideshow) {
           add(
@@ -899,6 +1018,14 @@ private fun TvFullscreenPhotoViewer(
               id = if (slideshowPlaying) R.string.tv_badge_slideshow else R.string.tv_badge_slideshow_paused,
             )
           )
+          add("${slideshowConfig.intervalSeconds} s • $transitionLabel")
+          if (musicInfo.available) {
+            add(
+              stringResource(
+                id = if (slideshowConfig.musicEnabled) R.string.tv_ss_music_active else R.string.tv_ss_music_muted,
+              )
+            )
+          }
         }
         add(stringResource(id = R.string.tv_viewer_counter, currentIndex + 1, items.size))
         if (item.albumName.isNotBlank()) add(item.albumName)

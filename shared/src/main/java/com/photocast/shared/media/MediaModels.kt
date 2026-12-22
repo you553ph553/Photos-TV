@@ -34,12 +34,34 @@ data class AlbumInfo(
   val count: Int,
 )
 
+data class MusicTrackInfo(
+  val available: Boolean = false,
+  val displayName: String = "",
+  val mimeType: String = "",
+  val sizeBytes: Long = 0L,
+  val version: Long = 0L,
+)
+
+enum class SlideshowOrder {
+  CHRONOLOGICAL,
+  RANDOM,
+}
+
+enum class SlideshowTransition {
+  FADE,
+  SLIDE,
+  KEN_BURNS,
+  CUBE,
+  NONE,
+}
+
 enum class RemoteCommand {
   PLAY,
   PAUSE,
   PREV,
   NEXT,
   MEDIA_UPDATED,
+  MUSIC_UPDATED,
   TOGGLE_METRICS,
   DISCONNECT,
 }

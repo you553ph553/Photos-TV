@@ -2,6 +2,7 @@ package com.photocast.phone
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -96,6 +98,7 @@ import com.photocast.phone.ui.theme.EmeraldStatus
 import com.photocast.phone.ui.theme.PhotoCastPhoneTheme
 import com.photocast.shared.diag.LogEntry
 import com.photocast.shared.media.AlbumInfo
+import com.photocast.shared.media.MusicTrackInfo
 import com.photocast.shared.media.RemoteCommand
 
 class MainActivity : ComponentActivity() {
@@ -114,6 +117,7 @@ class MainActivity : ComponentActivity() {
         val selectedAlbumIds by viewModel.selectedAlbumIds.collectAsStateWithLifecycle()
         val isPlayingRemote by viewModel.isPlayingRemote.collectAsStateWithLifecycle()
         val mediaServerStatus by viewModel.mediaServerStatus.collectAsStateWithLifecycle()
+        val musicTrack by viewModel.musicTrack.collectAsStateWithLifecycle()
         val logEntries by viewModel.logEntries.collectAsStateWithLifecycle()
         var showJournal by rememberSaveable { mutableStateOf(false) }
 
@@ -130,6 +134,7 @@ class MainActivity : ComponentActivity() {
             selectedAlbumIds = selectedAlbumIds,
             isPlayingRemote = isPlayingRemote,
             mediaServerStatus = mediaServerStatus,
+            musicTrack = musicTrack,
             logEntries = logEntries,
             showJournal = showJournal,
             onToggleJournal = { showJournal = !showJournal },
@@ -144,6 +149,8 @@ class MainActivity : ComponentActivity() {
             onCancelPairing = viewModel::cancelPairing,
             onRefreshAlbums = viewModel::refreshAlbums,
             onToggleAlbum = viewModel::toggleAlbum,
+            onSelectMusic = viewModel::selectMusicTrack,
+            onClearMusic = viewModel::clearMusicTrack,
             onRetryMediaHandshake = viewModel::retryMediaHandshake,
             onSendCommand = viewModel::sendRemoteCommand,
             onDisconnect = viewModel::disconnect,
@@ -173,6 +180,7 @@ private fun PhonePairingScreen(
   selectedAlbumIds: Set<String>,
   isPlayingRemote: Boolean,
   mediaServerStatus: MediaServerStatus,
+  musicTrack: MusicTrackInfo,
   logEntries: List<LogEntry>,
   showJournal: Boolean,
   onToggleJournal: () -> Unit,
@@ -187,6 +195,8 @@ private fun PhonePairingScreen(
   onCancelPairing: () -> Unit,
   onRefreshAlbums: () -> Unit,
   onToggleAlbum: (String) -> Unit,
+  onSelectMusic: (Uri) -> Unit,
+  onClearMusic: () -> Unit,
   onRetryMediaHandshake: () -> Unit,
   onSendCommand: (RemoteCommand) -> Unit,
   onDisconnect: () -> Unit,
@@ -257,8 +267,11 @@ private fun PhonePairingScreen(
               selectedAlbumIds = selectedAlbumIds,
               isPlayingRemote = isPlayingRemote,
               mediaServerStatus = mediaServerStatus,
+              musicTrack = musicTrack,
               onRefreshAlbums = onRefreshAlbums,
               onToggleAlbum = onToggleAlbum,
+              onSelectMusic = onSelectMusic,
+              onClearMusic = onClearMusic,
               onRetryMediaHandshake = onRetryMediaHandshake,
               onSendCommand = onSendCommand,
               onDisconnect = onDisconnect,
@@ -722,13 +735,23 @@ private fun ConnectedContent(
   selectedAlbumIds: Set<String>,
   isPlayingRemote: Boolean,
   mediaServerStatus: MediaServerStatus,
+  musicTrack: MusicTrackInfo,
   onRefreshAlbums: () -> Unit,
   onToggleAlbum: (String) -> Unit,
+  onSelectMusic: (Uri) -> Unit,
+  onClearMusic: () -> Unit,
   onRetryMediaHandshake: () -> Unit,
   onSendCommand: (RemoteCommand) -> Unit,
   onDisconnect: () -> Unit,
 ) {
   val context = LocalContext.current
+  val musicPickerLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) {
+      onSelectMusic(uri)
+    }
+  }
   val mediaPermissions = remember {
     when {
       Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
@@ -963,6 +986,94 @@ private fun ConnectedContent(
         Icon(imageVector = Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(modifier = Modifier.width(8.dp))
         Text(text = stringResource(id = R.string.action_toggle_metrics), style = MaterialTheme.typography.labelLarge)
+      }
+    }
+  }
+
+  // Musique locale pour le diaporama TV (sélecteur système sans permission de stockage)
+  Card(
+    shape = MaterialTheme.shapes.medium,
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.MusicNote,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.size(20.dp),
+        )
+        Text(
+          text = stringResource(id = R.string.section_music),
+          style = MaterialTheme.typography.titleMedium,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+      }
+
+      if (musicTrack.available) {
+        Text(
+          text = musicTrack.displayName,
+          style = MaterialTheme.typography.bodyLarge,
+          color = EmeraldStatus,
+        )
+        Text(
+          text = stringResource(id = R.string.music_selected_hint),
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          OutlinedButton(
+            onClick = { musicPickerLauncher.launch(arrayOf("audio/*")) },
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+              .weight(1f)
+              .height(48.dp)
+              .testTag("change_music_button"),
+          ) {
+            Text(text = stringResource(id = R.string.action_change_music), style = MaterialTheme.typography.labelLarge)
+          }
+          OutlinedButton(
+            onClick = onClearMusic,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+              .height(48.dp)
+              .testTag("remove_music_button"),
+          ) {
+            Icon(imageVector = Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(text = stringResource(id = R.string.action_remove_music), style = MaterialTheme.typography.labelLarge)
+          }
+        }
+      } else {
+        Text(
+          text = stringResource(id = R.string.music_none_selected),
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(
+          onClick = { musicPickerLauncher.launch(arrayOf("audio/*")) },
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .testTag("pick_music_button"),
+        ) {
+          Icon(imageVector = Icons.Rounded.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(text = stringResource(id = R.string.action_pick_music), style = MaterialTheme.typography.labelLarge)
+        }
       }
     }
   }

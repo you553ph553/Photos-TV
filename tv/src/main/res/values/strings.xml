@@ -113,6 +113,37 @@
     <string name="tv_settings_favorites_note">Les favoris marqués sur la TV sont gardés en mémoire uniquement et effacés à la déconnexion.</string>
     <string name="tv_settings_actions_title">Actions et diagnostic</string>
 
+    <!-- Options du diaporama (PARTIE 3) -->
+    <string name="tv_ss_subtitle">%1$d média(s) sélectionné(s) pour le diaporama</string>
+    <string name="tv_ss_launch">Lancer le diaporama</string>
+    <string name="tv_ss_empty_selection">Aucun média ne correspond aux filtres sélectionnés. Ajustez les albums ou les dates.</string>
+    <string name="tv_ss_duration_label">Durée par photo</string>
+    <string name="tv_ss_seconds">%1$d s</string>
+    <string name="tv_ss_order_label">Ordre de lecture</string>
+    <string name="tv_ss_order_chrono">Chronologique</string>
+    <string name="tv_ss_order_random">Aléatoire</string>
+    <string name="tv_ss_loop_label">Lecture en boucle</string>
+    <string name="tv_ss_on">Activée</string>
+    <string name="tv_ss_off">Désactivée</string>
+    <string name="tv_ss_videos_label">Inclure les vidéos</string>
+    <string name="tv_ss_yes">Oui</string>
+    <string name="tv_ss_no">Non</string>
+    <string name="tv_ss_transition_label">Transition</string>
+    <string name="tv_ss_transition_fade">Fondu</string>
+    <string name="tv_ss_transition_slide">Glissement</string>
+    <string name="tv_ss_transition_ken_burns">Ken Burns</string>
+    <string name="tv_ss_transition_cube">Cube</string>
+    <string name="tv_ss_transition_none">Aucune</string>
+    <string name="tv_ss_music_label">Musique du téléphone</string>
+    <string name="tv_ss_music_none">Aucune musique choisie sur le téléphone. Ouvrez l’app téléphone pour sélectionner un fichier audio.</string>
+    <string name="tv_ss_music_ready">Piste : %1$s (coupée automatiquement pendant les vidéos)</string>
+    <string name="tv_ss_albums_label">Albums à inclure</string>
+    <string name="tv_ss_dates_label">Dates à inclure</string>
+    <string name="tv_ss_all_albums">Tous les albums</string>
+    <string name="tv_ss_all_dates">Toutes les dates</string>
+    <string name="tv_ss_music_active">Musique</string>
+    <string name="tv_ss_music_muted">Musique coupée</string>
+
     <string name="cd_tv_banner">Bannière PhotoCast TV</string>
     <string name="cd_tv_icon">Icône PhotoCast TV</string>
 </resources>

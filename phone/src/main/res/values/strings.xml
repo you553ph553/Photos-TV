@@ -56,6 +56,12 @@
     <string name="notif_channel_desc">Maintient le serveur HTTPS local actif pendant la diffusion sur la TV.</string>
     <string name="notif_channel_title">Partage local actif</string>
     <string name="notif_sharing_text">Connecté à %1$s sur le Wi-Fi local</string>
+    <string name="section_music">Musique du diaporama</string>
+    <string name="music_none_selected">Aucune musique sélectionnée. Choisissez un fichier audio local (MP3, M4A, FLAC, WAV…).</string>
+    <string name="music_selected_hint">Piste prête pour le diaporama TV (coupée automatiquement pendant les vidéos).</string>
+    <string name="action_pick_music">Choisir une musique</string>
+    <string name="action_change_music">Changer</string>
+    <string name="action_remove_music">Retirer</string>
     <string name="notif_action_stop">Arrêter</string>
     <string name="cd_phone_icon">Icône PhotoCast</string>
 </resources>

@@ -16,13 +16,16 @@ import com.photocast.shared.media.AlbumInfo
 import com.photocast.shared.media.EncodedMedia
 import com.photocast.shared.media.MediaItem
 import com.photocast.shared.media.MediaMemoryCache
+import android.provider.OpenableColumns
 import com.photocast.shared.media.MediaPage
 import com.photocast.shared.media.MediaType
+import com.photocast.shared.media.MusicTrackInfo
 import com.photocast.shared.media.PhoneMediaProvider
 import com.photocast.shared.media.VideoStreamHandle
 import java.io.ByteArrayOutputStream
 import java.io.FileInputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -43,6 +46,14 @@ class MediaStoreMediaProvider(
   @Volatile
   private var sharedAlbumIds: Set<String> = emptySet()
 
+  @Volatile
+  private var selectedMusicUri: Uri? = null
+
+  @Volatile
+  private var selectedMusicInfo: MusicTrackInfo = MusicTrackInfo()
+
+  private val musicVersionCounter = AtomicLong(0L)
+
   fun setSharedAlbums(albumIds: Set<String>) {
     sharedAlbumIds = albumIds.toSet()
     itemIndex.entries.removeIf { !sharedAlbumIds.contains(it.value.albumId) }
@@ -50,9 +61,95 @@ class MediaStoreMediaProvider(
 
   fun getSharedAlbums(): Set<String> = sharedAlbumIds
 
+  fun setMusicTrack(uri: Uri): MusicTrackInfo {
+    var displayName = "Musique locale"
+    var sizeBytes = 0L
+    runCatching {
+      resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+          val nameCol = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+          val sizeCol = cursor.getColumnIndex(OpenableColumns.SIZE)
+          if (nameCol >= 0 && !cursor.isNull(nameCol)) {
+            displayName = cursor.getString(nameCol).ifBlank { displayName }
+          }
+          if (sizeCol >= 0 && !cursor.isNull(sizeCol)) {
+            sizeBytes = cursor.getLong(sizeCol).coerceAtLeast(0L)
+          }
+        }
+      }
+    }
+    val mimeType = resolver.getType(uri)?.takeIf { it.isNotBlank() } ?: "audio/mpeg"
+    val info = MusicTrackInfo(
+      available = true,
+      displayName = displayName,
+      mimeType = mimeType,
+      sizeBytes = sizeBytes,
+      version = musicVersionCounter.incrementAndGet(),
+    )
+    selectedMusicUri = uri
+    selectedMusicInfo = info
+    PhotoCastLog.info("Musique", "Piste sélectionnée : $displayName ($mimeType)")
+    return info
+  }
+
+  fun clearMusicTrack(): MusicTrackInfo {
+    selectedMusicUri = null
+    val cleared = MusicTrackInfo(available = false, version = musicVersionCounter.incrementAndGet())
+    selectedMusicInfo = cleared
+    PhotoCastLog.info("Musique", "Piste musicale retirée.")
+    return cleared
+  }
+
+  override fun getMusicInfo(): MusicTrackInfo = selectedMusicInfo
+
+  override fun openMusicStream(): VideoStreamHandle? {
+    val uri = selectedMusicUri ?: return null
+    val info = selectedMusicInfo
+    val pfd = runCatching { resolver.openFileDescriptor(uri, "r") }
+      .onFailure { err ->
+        PhotoCastLog.error("Musique", "Ouverture audio impossible", err)
+      }
+      .getOrNull() ?: return null
+    val length = pfd.statSize.takeIf { it > 0L } ?: info.sizeBytes
+    if (length <= 0L) {
+      runCatching { pfd.close() }
+      PhotoCastLog.warn("Musique", "Fichier audio ignoré : taille nulle ou inconnue.")
+      return null
+    }
+    val stream = FileInputStream(pfd.fileDescriptor)
+    return VideoStreamHandle(
+      inputStream = object : java.io.FilterInputStream(stream) {
+        override fun skip(n: Long): Long {
+          if (n <= 0L) return 0L
+          return runCatching {
+            val channel = stream.channel
+            val current = channel.position()
+            val target = (current + n).coerceAtMost(length)
+            channel.position(target)
+            target - current
+          }.getOrElse {
+            super.skip(n)
+          }
+        }
+
+        override fun close() {
+          try {
+            super.close()
+          } finally {
+            runCatching { pfd.close() }
+          }
+        }
+      },
+      totalLength = length,
+      contentType = info.mimeType.ifBlank { "audio/mpeg" },
+    )
+  }
+
   fun clearMemoryCache() {
     thumbCache.clear()
     itemIndex.clear()
+    selectedMusicUri = null
+    selectedMusicInfo = MusicTrackInfo()
   }
 
   override fun listAlbums(): List<AlbumInfo> {

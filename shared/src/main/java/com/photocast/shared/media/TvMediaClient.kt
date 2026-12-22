@@ -75,7 +75,40 @@ class TvMediaClient(
 
   fun videoUrl(itemId: Long): String = "$baseUrl/api/video/$itemId"
 
+  fun musicUrl(): String = "$baseUrl/api/music"
+
   fun authHeaders(): Map<String, String> = mapOf(PairingProtocol.TOKEN_HEADER to sessionToken)
+
+  suspend fun fetchMusicInfo(): MusicTrackInfo {
+    val url = "$baseUrl/api/music/info"
+    val request = authenticatedRequest(url).build()
+    val (bytes, _) = executeCancellable(request, tag = "music_info")
+    return PairingProtocol.gson.fromJson(bytes.toString(Charsets.UTF_8), MusicTrackInfo::class.java)
+      ?: MusicTrackInfo()
+  }
+
+  suspend fun fetchMusicRange(startByte: Long, endByte: Long): Pair<Int, ByteArray> {
+    val url = "$baseUrl/api/music"
+    val request = authenticatedRequest(url)
+      .header("Range", "bytes=$startByte-$endByte")
+      .build()
+    return suspendCancellableCoroutine { cont ->
+      val call = client.newCall(request)
+      cont.invokeOnCancellation { call.cancel() }
+      call.enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+          if (cont.isActive) cont.resumeWithException(e)
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+          response.use { res ->
+            val bytes = res.body?.bytes() ?: ByteArray(0)
+            if (cont.isActive) cont.resume(res.code to bytes)
+          }
+        }
+      })
+    }
+  }
 
   suspend fun fetchAlbums(): List<AlbumInfo> {
     val url = "$baseUrl/api/albums"

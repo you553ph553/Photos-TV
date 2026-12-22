@@ -1,6 +1,7 @@
 package com.photocast.phone
 
 import android.app.Application
+import android.net.Uri
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -12,6 +13,7 @@ import com.photocast.shared.PhotoCastConstants
 import com.photocast.shared.diag.LogEntry
 import com.photocast.shared.diag.PhotoCastLog
 import com.photocast.shared.media.AlbumInfo
+import com.photocast.shared.media.MusicTrackInfo
 import com.photocast.shared.media.PhoneMediaServer
 import com.photocast.shared.media.RemoteCommand
 import com.photocast.shared.net.ActiveTvSession
@@ -85,6 +87,9 @@ class PhonePairingViewModel(application: Application) : AndroidViewModel(applica
   private val _mediaServerStatus = MutableStateFlow<MediaServerStatus>(MediaServerStatus.Idle)
   val mediaServerStatus: StateFlow<MediaServerStatus> = _mediaServerStatus.asStateFlow()
 
+  private val _musicTrack = MutableStateFlow(MusicTrackInfo())
+  val musicTrack: StateFlow<MusicTrackInfo> = _musicTrack.asStateFlow()
+
   val logEntries: StateFlow<List<LogEntry>> = PhotoCastLog.entries
 
   private var searchTimeoutJob: Job? = null
@@ -139,6 +144,21 @@ class PhonePairingViewModel(application: Application) : AndroidViewModel(applica
     if (command == RemoteCommand.PAUSE) _isPlayingRemote.value = false
     viewModelScope.launch(Dispatchers.IO) {
       PhotoCastServerService.broadcastCommand(command)
+    }
+  }
+
+  fun selectMusicTrack(uri: Uri) {
+    viewModelScope.launch(Dispatchers.IO) {
+      val info = mediaProvider.setMusicTrack(uri)
+      _musicTrack.value = info
+      PhotoCastServerService.broadcastCommand(RemoteCommand.MUSIC_UPDATED)
+    }
+  }
+
+  fun clearMusicTrack() {
+    viewModelScope.launch(Dispatchers.IO) {
+      _musicTrack.value = mediaProvider.clearMusicTrack()
+      PhotoCastServerService.broadcastCommand(RemoteCommand.MUSIC_UPDATED)
     }
   }
 
@@ -294,6 +314,7 @@ class PhonePairingViewModel(application: Application) : AndroidViewModel(applica
     stopMediaServer()
     mediaProvider.clearMemoryCache()
     cacheManager.purgeAll()
+    _musicTrack.value = MusicTrackInfo()
     _mediaServerStatus.value = MediaServerStatus.Idle
     _uiState.value = PhoneConnectionState.Idle
     _manualError.value = null

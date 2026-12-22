@@ -36,6 +36,8 @@ interface PhoneMediaProvider {
   fun loadThumbnail(id: Long, targetWidth: Int, targetHeight: Int): EncodedMedia?
   fun loadPhoto(id: Long, maxWidth: Int, maxHeight: Int): EncodedMedia?
   fun openVideoStream(id: Long): VideoStreamHandle?
+  fun getMusicInfo(): MusicTrackInfo = MusicTrackInfo()
+  fun openMusicStream(): VideoStreamHandle? = null
 }
 
 /**
@@ -243,6 +245,12 @@ class PhoneMediaServer(
               val idStr = path.removePrefix("/api/photo/").removePrefix("/photo/")
               handlePhoto(output, idStr.toLongOrNull(), query, headOnly, keepAlive)
             }
+            path == "/api/music/info" || path == "/music/info" -> {
+              handleMusicInfo(output, headOnly, keepAlive)
+            }
+            path == "/api/music" || path == "/music" -> {
+              handleMusicStream(output, headers["range"], headOnly, keepAlive)
+            }
             path.startsWith("/api/video/") || path.startsWith("/video/") -> {
               val idStr = path.removePrefix("/api/video/").removePrefix("/video/")
               handleVideo(output, idStr.toLongOrNull(), headers["range"], headOnly, keepAlive)
@@ -344,6 +352,38 @@ class PhoneMediaServer(
     return 200
   }
 
+  private fun handleMusicInfo(
+    output: OutputStream,
+    headOnly: Boolean,
+    keepAlive: Boolean,
+  ): Int {
+    val info = mediaProvider.getMusicInfo()
+    val jsonBytes = PairingProtocol.gson.toJson(info).toByteArray(Charsets.UTF_8)
+    sendBytes(output, 200, "OK", "application/json; charset=utf-8", jsonBytes, headOnly, keepAlive)
+    return 200
+  }
+
+  private fun handleMusicStream(
+    output: OutputStream,
+    rangeHeader: String?,
+    headOnly: Boolean,
+    keepAlive: Boolean,
+  ): Int {
+    val handle = mediaProvider.openMusicStream()
+    if (handle == null) {
+      sendSimple(output, 404, "Not Found", "text/plain", "Aucune musique sélectionnée", close = !keepAlive)
+      return 404
+    }
+    return streamHandleWithRange(
+      label = "Musique",
+      handle = handle,
+      output = output,
+      rangeHeader = rangeHeader,
+      headOnly = headOnly,
+      keepAlive = keepAlive,
+    )
+  }
+
   private fun handleVideo(
     output: OutputStream,
     id: Long?,
@@ -360,18 +400,36 @@ class PhoneMediaServer(
       sendSimple(output, 404, "Not Found", "text/plain", "Vidéo introuvable", close = !keepAlive)
       return 404
     }
+    return streamHandleWithRange(
+      label = "Vidéo id=$id",
+      handle = handle,
+      output = output,
+      rangeHeader = rangeHeader,
+      headOnly = headOnly,
+      keepAlive = keepAlive,
+    )
+  }
+
+  private fun streamHandleWithRange(
+    label: String,
+    handle: VideoStreamHandle,
+    output: OutputStream,
+    rangeHeader: String?,
+    headOnly: Boolean,
+    keepAlive: Boolean,
+  ): Int {
     handle.inputStream.use { stream ->
       val total = handle.totalLength
       if (total <= 0L) {
-        PhotoCastLog.warn("Serveur HTTPS", "Vidéo id=$id ignorée (taille inconnue ou nulle)")
-        sendSimple(output, 404, "Not Found", "text/plain", "Taille vidéo invalide", close = !keepAlive)
+        PhotoCastLog.warn("Serveur HTTPS", "$label ignoré (taille inconnue ou nulle)")
+        sendSimple(output, 404, "Not Found", "text/plain", "Taille média invalide", close = !keepAlive)
         return 404
       }
       val connHeader = if (keepAlive) "keep-alive" else "close"
       val parsedRange = if (!rangeHeader.isNullOrBlank()) HttpRangeParser.parse(rangeHeader, total) else null
 
       if (!rangeHeader.isNullOrBlank() && parsedRange == null) {
-        PhotoCastLog.warn("Serveur HTTPS", "Vidéo id=$id Range invalide : $rangeHeader / $total")
+        PhotoCastLog.warn("Serveur HTTPS", "$label Range invalide : $rangeHeader / $total")
         val headers = buildString {
           append("HTTP/1.1 416 Range Not Satisfiable\r\n")
           append("Content-Range: bytes */$total\r\n")
@@ -387,7 +445,7 @@ class PhoneMediaServer(
       if (parsedRange != null) {
         PhotoCastLog.info(
           "Serveur HTTPS",
-          "Vidéo id=$id Range ${parsedRange.start}-${parsedRange.endInclusive}/$total (${handle.contentType})",
+          "$label Range ${parsedRange.start}-${parsedRange.endInclusive}/$total (${handle.contentType})",
         )
         val headerText = buildString {
           append("HTTP/1.1 206 Partial Content\r\n")
