@@ -29,14 +29,23 @@
     <string name="tv_action_refresh">Actualiser</string>
     <string name="tv_action_retry">Réessayer</string>
     <string name="tv_action_metrics">Mode test</string>
+    <string name="tv_action_metrics_on">Mode test : actif</string>
+    <string name="tv_action_metrics_off">Mode test : inactif</string>
     <string name="tv_action_journal">Journal</string>
     <string name="tv_action_clear_journal">Effacer</string>
     <string name="tv_action_disconnect">Déconnecter</string>
     <string name="tv_action_back">Retour</string>
+    <string name="tv_action_open">Ouvrir</string>
+    <string name="tv_action_slideshow">Diaporama</string>
+    <string name="tv_action_favorite">Favori</string>
+    <string name="tv_action_favorited">Dans les favoris</string>
     <string name="tv_journal_title">Journal de diagnostic</string>
     <string name="tv_journal_privacy_note">Aucun jeton de session ni code à 6 chiffres n’est jamais enregistré.</string>
     <string name="tv_journal_empty">Aucun événement enregistré pour le moment.</string>
     <string name="tv_badge_video">VIDÉO</string>
+    <string name="tv_badge_favorite">Favori</string>
+    <string name="tv_badge_slideshow">DIAPORAMA</string>
+    <string name="tv_badge_slideshow_paused">PAUSE</string>
     <string name="tv_metrics_title">Mesures (Mode test)</string>
     <string name="tv_metrics_time">Temps : %1$d ms</string>
     <string name="tv_metrics_speed">Débit : %1$s</string>
@@ -44,8 +53,66 @@
     <string name="tv_metrics_res">Résolution : %1$s</string>
     <string name="tv_metrics_cache">Cache RAM : %1$.1f / 64 Mo</string>
     <string name="tv_metrics_prefetch">Préchargement : 3 suiv. / 1 préc.</string>
-    <string name="tv_viewer_hint">Gauche/Droite : changer • OK : masquer • Retour : grille</string>
+    <string name="tv_viewer_hint">Gauche/Droite : changer • Haut : favori • OK : infos • Retour : fermer</string>
+    <string name="tv_slideshow_hint">Gauche/Droite : changer • OK : pause/infos • Haut : favori • Retour : quitter</string>
     <string name="tv_viewer_counter">%1$d / %2$d</string>
+    <string name="tv_favorite_added">Ajouté aux favoris</string>
+    <string name="tv_favorite_removed">Retiré des favoris</string>
+
+    <!-- Navigation latérale -->
+    <string name="tv_nav_home">Accueil</string>
+    <string name="tv_nav_photos">Photos</string>
+    <string name="tv_nav_videos">Vidéos</string>
+    <string name="tv_nav_albums">Albums</string>
+    <string name="tv_nav_favorites">Favoris</string>
+    <string name="tv_nav_search">Recherche</string>
+    <string name="tv_nav_slideshow">Diaporama</string>
+    <string name="tv_nav_settings">Réglages</string>
+
+    <!-- Rangées d'accueil -->
+    <string name="tv_row_recents">Récents</string>
+    <string name="tv_row_favorites">Favoris</string>
+    <string name="tv_row_albums">Albums</string>
+    <string name="tv_row_by_date">Par date</string>
+    <string name="tv_row_videos">Vidéos</string>
+    <string name="tv_row_locations">Lieux</string>
+    <string name="tv_row_favorites_empty">Aucun favori pour l’instant. Appuyez sur Haut sur une photo pour l’ajouter aux favoris.</string>
+    <string name="tv_row_videos_empty">Aucune vidéo dans les albums partagés.</string>
+    <string name="tv_row_locations_empty">Aucun lieu détecté. Les coordonnées GPS ne sont pas lues afin de préserver votre confidentialité locale.</string>
+    <string name="tv_group_count">%1$d média(s)</string>
+    <string name="tv_group_today">Aujourd’hui</string>
+    <string name="tv_group_this_week">Cette semaine</string>
+    <string name="tv_group_unknown_date">Date inconnue</string>
+
+    <!-- Sections -->
+    <string name="tv_section_photos_subtitle">%1$d photo(s) partagée(s) • mosaïque</string>
+    <string name="tv_section_videos_subtitle">%1$d vidéo(s) en streaming direct</string>
+    <string name="tv_section_albums_subtitle">%1$d album(s) autorisé(s)</string>
+    <string name="tv_section_favorites_subtitle">%1$d favori(s) sélectionné(s)</string>
+    <string name="tv_empty_photos">Aucune photo dans les albums partagés.</string>
+    <string name="tv_empty_videos">Aucune vidéo dans les albums partagés.</string>
+    <string name="tv_empty_albums">Aucun album partagé pour le moment.</string>
+    <string name="tv_empty_favorites">Aucun favori sélectionné. Ouvrez une photo puis appuyez sur Haut pour l’ajouter.</string>
+    <string name="tv_empty_slideshow">Aucune photo disponible pour lancer le diaporama.</string>
+
+    <!-- Recherche -->
+    <string name="tv_search_placeholder">Rechercher par nom, album ou date…</string>
+    <string name="tv_search_filter_all">Tout</string>
+    <string name="tv_search_filter_photos">Photos</string>
+    <string name="tv_search_filter_videos">Vidéos</string>
+    <string name="tv_search_filter_favorites">Favoris</string>
+    <string name="tv_search_results_count">%1$d résultat(s)</string>
+    <string name="tv_search_empty">Aucun média ne correspond à votre recherche.</string>
+
+    <!-- Réglages -->
+    <string name="tv_settings_title">Réglages</string>
+    <string name="tv_settings_subtitle">Tout reste sur votre Wi-Fi local — aucun cloud, aucune publicité.</string>
+    <string name="tv_settings_session_title">Connexion sécurisée</string>
+    <string name="tv_settings_session_detail">Téléphone : %1$s • TLS 1.3 à certificat épinglé</string>
+    <string name="tv_settings_stats">%1$d photos • %2$d vidéos • %3$d albums</string>
+    <string name="tv_settings_favorites_note">Les favoris marqués sur la TV sont gardés en mémoire uniquement et effacés à la déconnexion.</string>
+    <string name="tv_settings_actions_title">Actions et diagnostic</string>
+
     <string name="cd_tv_banner">Bannière PhotoCast TV</string>
     <string name="cd_tv_icon">Icône PhotoCast TV</string>
 </resources>

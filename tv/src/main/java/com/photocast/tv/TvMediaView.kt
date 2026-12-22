@@ -3,10 +3,13 @@ package com.photocast.tv
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -14,27 +17,25 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BrokenImage
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.LinkOff
-import androidx.compose.material.icons.rounded.PlayCircleOutline
-import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Slideshow
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -46,7 +47,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -69,8 +69,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Border
 import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
-import androidx.tv.material3.Card
-import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
@@ -85,11 +83,12 @@ import com.photocast.shared.media.PhotoPrefetcher
 import com.photocast.shared.media.RemoteCommand
 import com.photocast.shared.media.TvMediaClient
 import com.photocast.tv.ui.theme.TvEmerald
+import com.photocast.tv.ui.theme.TvFavoriteRose
+import com.photocast.tv.ui.theme.TvGlassSurface
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -114,13 +113,32 @@ fun TvConnectedMediaScreen(
   var items by remember(mediaClient) { mutableStateOf<List<MediaItem>>(emptyList()) }
   var isLoadingList by remember(mediaClient) { mutableStateOf(true) }
   var listError by remember(mediaClient) { mutableStateOf<String?>(null) }
-  var selectedIndex by remember(mediaClient) { mutableIntStateOf(-1) }
+  var refreshTrigger by remember(mediaClient) { mutableIntStateOf(0) }
+
+  // Navigation latérale & filtres actifs
+  var activeSection by remember(mediaClient) { mutableStateOf(TvNavSection.HOME) }
+  var activeGroup by remember(mediaClient) { mutableStateOf<MediaGroup?>(null) }
+  var focusedHeroItem by remember(mediaClient) { mutableStateOf<MediaItem?>(null) }
+
+  // Favoris en mémoire pour la session (effacés automatiquement à la déconnexion)
+  var sessionFavoriteIds by remember(mediaClient) { mutableStateOf<Set<Long>>(emptySet()) }
+  var lastViewedItemId by remember(mediaClient) { mutableStateOf<Long?>(null) }
+
+  // État plein écran (visionneuse photo, diaporama ou lecteur vidéo)
+  var viewerItems by remember(mediaClient) { mutableStateOf<List<MediaItem>>(emptyList()) }
+  var viewerIndex by remember(mediaClient) { mutableIntStateOf(-1) }
+  var isSlideshowActive by remember(mediaClient) { mutableStateOf(false) }
+
   var showMetrics by remember { mutableStateOf(false) }
-  var refreshTrigger by remember { mutableIntStateOf(0) }
   var remotePlaybackSignal by remember { mutableStateOf<Pair<Int, RemotePlaybackAction>?>(null) }
   var remoteSignalCounter by remember { mutableIntStateOf(0) }
 
-  val isFullscreen = selectedIndex in items.indices
+  val photosGridState = rememberLazyGridState()
+  val videosGridState = rememberLazyGridState()
+  val favoritesGridState = rememberLazyGridState()
+  val groupGridState = rememberLazyGridState()
+
+  val isFullscreen = viewerIndex in viewerItems.indices
   DisposableEffect(isFullscreen) {
     onFullscreenChanged(isFullscreen)
     onDispose {
@@ -130,23 +148,73 @@ fun TvConnectedMediaScreen(
 
   val latestMetrics by mediaClient.latestMetrics.collectAsStateWithLifecycle()
 
-  // Connexion WebSocket TLS pour les commandes temps réel depuis le téléphone
+  fun toggleFavorite(itemId: Long) {
+    val item = items.firstOrNull { it.id == itemId }
+    val currentlyFav = (item?.isFavorite == true) || sessionFavoriteIds.contains(itemId)
+    sessionFavoriteIds = if (currentlyFav) {
+      sessionFavoriteIds - itemId
+    } else {
+      sessionFavoriteIds + itemId
+    }
+  }
+
+  fun isItemFavorite(item: MediaItem): Boolean =
+    item.isFavorite || sessionFavoriteIds.contains(item.id)
+
+  fun openMedia(item: MediaItem, playlist: List<MediaItem>, slideshow: Boolean = false) {
+    val safeList = if (playlist.isEmpty()) items else playlist
+    val idx = safeList.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+    lastViewedItemId = item.id
+    viewerItems = safeList
+    viewerIndex = idx
+    isSlideshowActive = slideshow && item.type == MediaType.PHOTO
+  }
+
+  fun startSlideshow() {
+    val photoList = items.filter { it.type == MediaType.PHOTO }
+    if (photoList.isEmpty()) {
+      activeSection = TvNavSection.SLIDESHOW
+      return
+    }
+    openMedia(photoList.first(), photoList, slideshow = true)
+  }
+
+  fun closeViewer() {
+    if (viewerIndex in viewerItems.indices) {
+      lastViewedItemId = viewerItems[viewerIndex].id
+    }
+    prefetcher.cancelAll()
+    viewerIndex = -1
+    isSlideshowActive = false
+  }
+
+  // Commandes temps réel via WebSocket TLS
   DisposableEffect(mediaClient) {
     mediaClient.connectCommandsWebSocket { cmd ->
       scope.launch(Dispatchers.Main) {
         when (cmd) {
-          RemoteCommand.NEXT -> if (items.isNotEmpty()) {
-            selectedIndex = if (selectedIndex < 0) 0 else (selectedIndex + 1) % items.size
+          RemoteCommand.NEXT -> {
+            if (isFullscreen && viewerItems.isNotEmpty()) {
+              viewerIndex = (viewerIndex + 1) % viewerItems.size
+              lastViewedItemId = viewerItems[viewerIndex].id
+            } else if (items.isNotEmpty()) {
+              openMedia(items.first(), items)
+            }
           }
-          RemoteCommand.PREV -> if (items.isNotEmpty()) {
-            selectedIndex = if (selectedIndex < 0) 0 else (selectedIndex - 1 + items.size) % items.size
+          RemoteCommand.PREV -> {
+            if (isFullscreen && viewerItems.isNotEmpty()) {
+              viewerIndex = (viewerIndex - 1 + viewerItems.size) % viewerItems.size
+              lastViewedItemId = viewerItems[viewerIndex].id
+            } else if (items.isNotEmpty()) {
+              openMedia(items.first(), items)
+            }
           }
           RemoteCommand.MEDIA_UPDATED -> refreshTrigger += 1
           RemoteCommand.TOGGLE_METRICS -> showMetrics = !showMetrics
           RemoteCommand.DISCONNECT -> onDisconnect()
           RemoteCommand.PLAY -> {
-            if (selectedIndex < 0 && items.isNotEmpty()) {
-              selectedIndex = 0
+            if (!isFullscreen && items.isNotEmpty()) {
+              startSlideshow()
             } else {
               remoteSignalCounter += 1
               remotePlaybackSignal = remoteSignalCounter to RemotePlaybackAction.PLAY
@@ -168,11 +236,28 @@ fun TvConnectedMediaScreen(
     isLoadingList = true
     listError = null
     runCatching {
-      mediaClient.fetchMediaPage(offset = 0, limit = 120)
+      mediaClient.fetchMediaPage(offset = 0, limit = 160)
     }.onSuccess { page ->
       items = page.items
-      if (selectedIndex !in page.items.indices) {
-        selectedIndex = -1
+      if (focusedHeroItem == null || page.items.none { it.id == focusedHeroItem?.id }) {
+        focusedHeroItem = page.items.firstOrNull { it.type == MediaType.PHOTO } ?: page.items.firstOrNull()
+      }
+      if (activeGroup != null) {
+        val current = activeGroup!!
+        activeGroup = when (current.kind) {
+          GroupFilterKind.ALBUM -> groupMediaByAlbum(page.items).firstOrNull { it.key == current.key }
+          GroupFilterKind.DATE -> groupMediaByDate(
+            page.items,
+            todayLabel = context.getString(R.string.tv_group_today),
+            thisWeekLabel = context.getString(R.string.tv_group_this_week),
+            unknownDateLabel = context.getString(R.string.tv_group_unknown_date),
+          ).firstOrNull { it.key == current.key }
+          GroupFilterKind.LOCATION -> groupMediaByLocation(page.items).firstOrNull { it.key == current.key }
+        }
+      }
+      if (viewerIndex !in viewerItems.indices) {
+        viewerIndex = -1
+        isSlideshowActive = false
       }
     }.onFailure { err ->
       listError = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
@@ -180,273 +265,388 @@ fun TvConnectedMediaScreen(
     isLoadingList = false
   }
 
+  val photoItems = remember(items) { items.filter { it.type == MediaType.PHOTO } }
+  val videoItems = remember(items) { items.filter { it.type == MediaType.VIDEO } }
+  val favoriteItems = remember(items, sessionFavoriteIds) {
+    items.filter { it.isFavorite || sessionFavoriteIds.contains(it.id) }
+  }
+  val albumGroups = remember(items) { groupMediaByAlbum(items) }
+
   Box(modifier = Modifier.fillMaxSize()) {
-    if (selectedIndex in items.indices) {
-      BackHandler {
-        prefetcher.cancelAll()
-        selectedIndex = -1
-      }
-      val activeItem = items[selectedIndex]
+    if (isFullscreen) {
+      BackHandler { closeViewer() }
+      val activeItem = viewerItems[viewerIndex]
       if (activeItem.type == MediaType.VIDEO) {
         TvFullscreenVideoPlayer(
           item = activeItem,
-          currentIndex = selectedIndex,
-          totalCount = items.size,
+          currentIndex = viewerIndex,
+          totalCount = viewerItems.size,
           mediaClient = mediaClient,
           remotePlaybackSignal = remotePlaybackSignal,
           onPreviousItem = {
-            if (selectedIndex > 0) selectedIndex -= 1
+            if (viewerIndex > 0) {
+              viewerIndex -= 1
+              lastViewedItemId = viewerItems[viewerIndex].id
+            }
           },
           onNextItem = {
-            if (selectedIndex < items.lastIndex) selectedIndex += 1
+            if (viewerIndex < viewerItems.lastIndex) {
+              viewerIndex += 1
+              lastViewedItemId = viewerItems[viewerIndex].id
+            }
           },
-          onClose = {
-            prefetcher.cancelAll()
-            selectedIndex = -1
-          },
+          onClose = ::closeViewer,
         )
       } else {
         TvFullscreenPhotoViewer(
-          items = items,
-          currentIndex = selectedIndex,
+          items = viewerItems,
+          currentIndex = viewerIndex,
+          isSlideshow = isSlideshowActive,
+          isFavorite = isItemFavorite(activeItem),
           mediaClient = mediaClient,
           prefetcher = prefetcher,
           tvWidth = tvWidth,
           tvHeight = tvHeight,
-          onChangeIndex = { next -> selectedIndex = next },
-          onClose = {
-            prefetcher.cancelAll()
-            selectedIndex = -1
+          remotePlaybackSignal = remotePlaybackSignal,
+          onToggleFavorite = { toggleFavorite(activeItem.id) },
+          onChangeIndex = { next ->
+            viewerIndex = next
+            lastViewedItemId = viewerItems[next].id
           },
+          onClose = ::closeViewer,
         )
       }
     } else {
-      Column(
-        modifier = Modifier
-          .fillMaxSize()
-          .padding(horizontal = 40.dp, vertical = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-      ) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
+      // Fond plein écran dynamique avec la vignette focalisée
+      TvHeroBackdrop(
+        item = focusedHeroItem ?: items.firstOrNull(),
+        mediaClient = mediaClient,
+      )
+
+      // Gestion propre du bouton Retour
+      if (activeGroup != null) {
+        BackHandler { activeGroup = null }
+      } else if (activeSection != TvNavSection.HOME) {
+        BackHandler { activeSection = TvNavSection.HOME }
+      }
+
+      Row(modifier = Modifier.fillMaxSize()) {
+        TvSideNavigationRail(
+          activeSection = activeSection,
+          onSelectSection = { section ->
+            activeGroup = null
+            if (section == TvNavSection.SLIDESHOW) {
+              startSlideshow()
+            } else {
+              activeSection = section
+            }
+          },
+        )
+
+        Box(
+          modifier = Modifier
+            .weight(1f)
+            .fillMaxSize()
+            .padding(start = 18.dp),
         ) {
-          Column {
-            Text(
-              text = stringResource(id = R.string.tv_connected_title),
-              style = MaterialTheme.typography.headlineSmall,
-              color = TvEmerald,
-            )
-            Text(
-              text = stringResource(id = R.string.tv_connected_device, phoneName),
-              style = MaterialTheme.typography.bodyMedium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-
-          Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(
-              onClick = { refreshTrigger += 1 },
-              colors = ButtonDefaults.colors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                contentColor = MaterialTheme.colorScheme.onBackground,
-                focusedContainerColor = MaterialTheme.colorScheme.primary,
-                focusedContentColor = MaterialTheme.colorScheme.onPrimary,
-              ),
-              modifier = Modifier.testTag("tv_refresh_button"),
-            ) {
-              Icon(imageVector = Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(modifier = Modifier.width(6.dp))
-              Text(text = stringResource(id = R.string.tv_action_refresh), style = MaterialTheme.typography.labelLarge)
+          val currentError = listError
+          when {
+            isLoadingList && items.isEmpty() -> {
+              Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                  verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(44.dp),
+                  )
+                  Text(
+                    text = stringResource(id = R.string.tv_loading_media),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                  )
+                }
+              }
             }
-            Button(
-              onClick = { showMetrics = !showMetrics },
-              colors = ButtonDefaults.colors(
-                containerColor = if (showMetrics) {
-                  MaterialTheme.colorScheme.secondary
-                } else {
-                  MaterialTheme.colorScheme.surfaceVariant
-                },
-                contentColor = if (showMetrics) {
-                  MaterialTheme.colorScheme.onSecondary
-                } else {
-                  MaterialTheme.colorScheme.onBackground
-                },
-                focusedContainerColor = MaterialTheme.colorScheme.primary,
-                focusedContentColor = MaterialTheme.colorScheme.onPrimary,
-              ),
-              modifier = Modifier.testTag("tv_metrics_toggle_button"),
-            ) {
-              Icon(imageVector = Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(modifier = Modifier.width(6.dp))
-              Text(text = stringResource(id = R.string.tv_action_metrics), style = MaterialTheme.typography.labelLarge)
+            currentError != null && items.isEmpty() -> {
+              Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                  verticalArrangement = Arrangement.spacedBy(14.dp),
+                  modifier = Modifier.padding(horizontal = 40.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.size(48.dp),
+                  )
+                  Text(
+                    text = stringResource(id = R.string.tv_error_media_title),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                  )
+                  Text(
+                    text = currentError,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                  )
+                  Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Button(
+                      onClick = { refreshTrigger += 1 },
+                      colors = ButtonDefaults.colors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        focusedContainerColor = MaterialTheme.colorScheme.secondary,
+                        focusedContentColor = MaterialTheme.colorScheme.onSecondary,
+                      ),
+                      modifier = Modifier.testTag("tv_retry_button"),
+                    ) {
+                      Icon(imageVector = Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                      Spacer(modifier = Modifier.width(6.dp))
+                      Text(text = stringResource(id = R.string.tv_action_retry), style = MaterialTheme.typography.labelLarge)
+                    }
+                    Button(
+                      onClick = onOpenJournal,
+                      colors = ButtonDefaults.colors(
+                        containerColor = TvGlassSurface,
+                        contentColor = MaterialTheme.colorScheme.onBackground,
+                        focusedContainerColor = MaterialTheme.colorScheme.primary,
+                        focusedContentColor = MaterialTheme.colorScheme.onPrimary,
+                      ),
+                    ) {
+                      Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ReceiptLong,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                      )
+                      Spacer(modifier = Modifier.width(6.dp))
+                      Text(text = stringResource(id = R.string.tv_action_journal), style = MaterialTheme.typography.labelLarge)
+                    }
+                  }
+                }
+              }
             }
-            Button(
-              onClick = onOpenJournal,
-              colors = ButtonDefaults.colors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                contentColor = MaterialTheme.colorScheme.onBackground,
-                focusedContainerColor = MaterialTheme.colorScheme.primary,
-                focusedContentColor = MaterialTheme.colorScheme.onPrimary,
-              ),
-              modifier = Modifier.testTag("tv_journal_button"),
-            ) {
-              Icon(imageVector = Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(modifier = Modifier.width(6.dp))
-              Text(text = stringResource(id = R.string.tv_action_journal), style = MaterialTheme.typography.labelLarge)
-            }
-            Button(
-              onClick = onDisconnect,
-              colors = ButtonDefaults.colors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                contentColor = MaterialTheme.colorScheme.onBackground,
-                focusedContainerColor = MaterialTheme.colorScheme.primary,
-                focusedContentColor = MaterialTheme.colorScheme.onPrimary,
-              ),
-              modifier = Modifier.testTag("tv_disconnect_button"),
-            ) {
-              Icon(imageVector = Icons.Rounded.LinkOff, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(modifier = Modifier.width(6.dp))
-              Text(text = stringResource(id = R.string.tv_action_disconnect), style = MaterialTheme.typography.labelLarge)
-            }
-          }
-        }
-
-        val currentError = listError
-        when {
-          isLoadingList && items.isEmpty() -> {
-            Box(
-              modifier = Modifier.fillMaxSize(),
-              contentAlignment = Alignment.Center,
-            ) {
-              Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-              ) {
-                Icon(
-                  imageVector = Icons.Rounded.Refresh,
-                  contentDescription = null,
-                  tint = MaterialTheme.colorScheme.secondary,
-                  modifier = Modifier.size(40.dp),
-                )
-                Text(
-                  text = stringResource(id = R.string.tv_loading_media),
-                  style = MaterialTheme.typography.headlineSmall,
-                  color = MaterialTheme.colorScheme.onBackground,
+            items.isEmpty() && activeSection != TvNavSection.SETTINGS -> {
+              Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                TvEmptyStateCard(
+                  message = stringResource(id = R.string.tv_empty_media),
+                  icon = Icons.Rounded.PhotoLibrary,
+                  actionLabel = stringResource(id = R.string.tv_action_retry),
+                  onAction = { refreshTrigger += 1 },
+                  actionTestTag = "tv_empty_retry_button",
                 )
               }
             }
-          }
-          currentError != null -> {
-            Box(
-              modifier = Modifier.fillMaxSize(),
-              contentAlignment = Alignment.Center,
-            ) {
+            activeGroup != null -> {
+              val group = activeGroup!!
               Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier.padding(horizontal = 36.dp),
+                modifier = Modifier.fillMaxSize().padding(top = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
               ) {
-                Icon(
-                  imageVector = Icons.Rounded.ErrorOutline,
-                  contentDescription = null,
-                  tint = MaterialTheme.colorScheme.tertiary,
-                  modifier = Modifier.size(48.dp),
-                )
-                Text(
-                  text = stringResource(id = R.string.tv_error_media_title),
-                  style = MaterialTheme.typography.headlineSmall,
-                  color = MaterialTheme.colorScheme.tertiary,
-                )
-                Text(
-                  text = currentError,
-                  style = MaterialTheme.typography.bodyLarge,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  textAlign = TextAlign.Center,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
                   Button(
-                    onClick = { refreshTrigger += 1 },
+                    onClick = { activeGroup = null },
                     colors = ButtonDefaults.colors(
-                      containerColor = MaterialTheme.colorScheme.primary,
-                      contentColor = MaterialTheme.colorScheme.onPrimary,
-                      focusedContainerColor = MaterialTheme.colorScheme.secondary,
-                      focusedContentColor = MaterialTheme.colorScheme.onSecondary,
-                    ),
-                    modifier = Modifier.testTag("tv_retry_button"),
-                  ) {
-                    Icon(imageVector = Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(text = stringResource(id = R.string.tv_action_retry), style = MaterialTheme.typography.labelLarge)
-                  }
-                  Button(
-                    onClick = onOpenJournal,
-                    colors = ButtonDefaults.colors(
-                      containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                      containerColor = TvGlassSurface,
                       contentColor = MaterialTheme.colorScheme.onBackground,
                       focusedContainerColor = MaterialTheme.colorScheme.primary,
                       focusedContentColor = MaterialTheme.colorScheme.onPrimary,
                     ),
+                    modifier = Modifier.testTag("tv_group_back_button"),
                   ) {
-                    Icon(imageVector = Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(
+                      imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                      contentDescription = null,
+                      modifier = Modifier.size(18.dp),
+                    )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(text = stringResource(id = R.string.tv_action_journal), style = MaterialTheme.typography.labelLarge)
+                    Text(text = stringResource(id = R.string.tv_action_back), style = MaterialTheme.typography.labelLarge)
+                  }
+                  Column {
+                    Text(
+                      text = group.title,
+                      style = MaterialTheme.typography.headlineSmall,
+                      color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Text(
+                      text = stringResource(id = R.string.tv_group_count, group.items.size),
+                      style = MaterialTheme.typography.bodyMedium,
+                      color = MaterialTheme.colorScheme.secondary,
+                    )
                   }
                 }
-              }
-            }
-          }
-          items.isEmpty() -> {
-            Box(
-              modifier = Modifier.fillMaxSize(),
-              contentAlignment = Alignment.Center,
-            ) {
-              Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier.padding(horizontal = 48.dp),
-              ) {
-                Text(
-                  text = stringResource(id = R.string.tv_empty_media),
-                  style = MaterialTheme.typography.bodyLarge,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  textAlign = TextAlign.Center,
-                )
-                Button(
-                  onClick = { refreshTrigger += 1 },
-                  colors = ButtonDefaults.colors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = MaterialTheme.colorScheme.onBackground,
-                    focusedContainerColor = MaterialTheme.colorScheme.primary,
-                    focusedContentColor = MaterialTheme.colorScheme.onPrimary,
-                  ),
-                  modifier = Modifier.testTag("tv_empty_retry_button"),
-                ) {
-                  Icon(imageVector = Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                  Spacer(modifier = Modifier.width(6.dp))
-                  Text(text = stringResource(id = R.string.tv_action_retry), style = MaterialTheme.typography.labelLarge)
-                }
-              }
-            }
-          }
-          else -> {
-            LazyVerticalGrid(
-              columns = GridCells.Fixed(4),
-              contentPadding = PaddingValues(bottom = 24.dp),
-              horizontalArrangement = Arrangement.spacedBy(16.dp),
-              verticalArrangement = Arrangement.spacedBy(16.dp),
-              modifier = Modifier.fillMaxSize(),
-            ) {
-              itemsIndexed(
-                items = items,
-                key = { _, item -> item.id },
-              ) { index, item ->
-                TvMediaGridTile(
-                  item = item,
+                TvMosaicMediaGrid(
+                  items = group.items,
+                  favoriteIds = sessionFavoriteIds,
+                  lastViewedItemId = lastViewedItemId,
+                  gridState = groupGridState,
                   mediaClient = mediaClient,
-                  onClick = { selectedIndex = index },
+                  onOpenItem = { item -> openMedia(item, group.items) },
+                  onFocusItem = { focusedHeroItem = it },
                 )
+              }
+            }
+            else -> {
+              AnimatedContent(
+                targetState = activeSection,
+                transitionSpec = {
+                  fadeIn(tween(220)) togetherWith fadeOut(tween(150))
+                },
+                label = "tv_section_transition",
+                modifier = Modifier.fillMaxSize(),
+              ) { section ->
+                when (section) {
+                  TvNavSection.HOME -> TvHomeShowcase(
+                    phoneName = phoneName,
+                    items = items,
+                    favoriteIds = sessionFavoriteIds,
+                    heroItem = focusedHeroItem,
+                    lastViewedItemId = lastViewedItemId,
+                    mediaClient = mediaClient,
+                    onFocusItem = { focusedHeroItem = it },
+                    onOpenItem = { item, list -> openMedia(item, list) },
+                    onOpenGroup = { activeGroup = it },
+                    onToggleFavorite = ::toggleFavorite,
+                    onStartSlideshow = ::startSlideshow,
+                  )
+
+                  TvNavSection.PHOTOS -> SectionScaffold(
+                    title = stringResource(id = R.string.tv_nav_photos),
+                    subtitle = stringResource(id = R.string.tv_section_photos_subtitle, photoItems.size),
+                  ) {
+                    if (photoItems.isEmpty()) {
+                      Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        TvEmptyStateCard(
+                          message = stringResource(id = R.string.tv_empty_photos),
+                          icon = Icons.Rounded.PhotoLibrary,
+                        )
+                      }
+                    } else {
+                      TvMosaicMediaGrid(
+                        items = photoItems,
+                        favoriteIds = sessionFavoriteIds,
+                        lastViewedItemId = lastViewedItemId,
+                        gridState = photosGridState,
+                        mediaClient = mediaClient,
+                        onOpenItem = { item -> openMedia(item, photoItems) },
+                        onFocusItem = { focusedHeroItem = it },
+                      )
+                    }
+                  }
+
+                  TvNavSection.VIDEOS -> SectionScaffold(
+                    title = stringResource(id = R.string.tv_nav_videos),
+                    subtitle = stringResource(id = R.string.tv_section_videos_subtitle, videoItems.size),
+                  ) {
+                    if (videoItems.isEmpty()) {
+                      Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        TvEmptyStateCard(
+                          message = stringResource(id = R.string.tv_empty_videos),
+                          icon = Icons.Rounded.VideoLibrary,
+                        )
+                      }
+                    } else {
+                      TvMosaicMediaGrid(
+                        items = videoItems,
+                        favoriteIds = sessionFavoriteIds,
+                        lastViewedItemId = lastViewedItemId,
+                        gridState = videosGridState,
+                        mediaClient = mediaClient,
+                        onOpenItem = { item -> openMedia(item, videoItems) },
+                        onFocusItem = { focusedHeroItem = it },
+                      )
+                    }
+                  }
+
+                  TvNavSection.ALBUMS -> SectionScaffold(
+                    title = stringResource(id = R.string.tv_nav_albums),
+                    subtitle = stringResource(id = R.string.tv_section_albums_subtitle, albumGroups.size),
+                  ) {
+                    TvAlbumsSection(
+                      groups = albumGroups,
+                      mediaClient = mediaClient,
+                      onOpenGroup = { activeGroup = it },
+                      onFocusItem = { focusedHeroItem = it },
+                    )
+                  }
+
+                  TvNavSection.FAVORITES -> SectionScaffold(
+                    title = stringResource(id = R.string.tv_nav_favorites),
+                    subtitle = stringResource(id = R.string.tv_section_favorites_subtitle, favoriteItems.size),
+                  ) {
+                    if (favoriteItems.isEmpty()) {
+                      Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        TvEmptyStateCard(
+                          message = stringResource(id = R.string.tv_empty_favorites),
+                          icon = Icons.Rounded.FavoriteBorder,
+                        )
+                      }
+                    } else {
+                      TvMosaicMediaGrid(
+                        items = favoriteItems,
+                        favoriteIds = sessionFavoriteIds,
+                        lastViewedItemId = lastViewedItemId,
+                        gridState = favoritesGridState,
+                        mediaClient = mediaClient,
+                        onOpenItem = { item -> openMedia(item, favoriteItems) },
+                        onFocusItem = { focusedHeroItem = it },
+                      )
+                    }
+                  }
+
+                  TvNavSection.SEARCH -> SectionScaffold(
+                    title = stringResource(id = R.string.tv_nav_search),
+                    subtitle = phoneName,
+                  ) {
+                    TvSearchSection(
+                      items = items,
+                      favoriteIds = sessionFavoriteIds,
+                      lastViewedItemId = lastViewedItemId,
+                      mediaClient = mediaClient,
+                      onOpenItem = { item, list -> openMedia(item, list) },
+                      onFocusItem = { focusedHeroItem = it },
+                    )
+                  }
+
+                  TvNavSection.SLIDESHOW -> SectionScaffold(
+                    title = stringResource(id = R.string.tv_nav_slideshow),
+                    subtitle = phoneName,
+                  ) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                      TvEmptyStateCard(
+                        message = stringResource(id = R.string.tv_empty_slideshow),
+                        icon = Icons.Rounded.Slideshow,
+                        actionLabel = stringResource(id = R.string.tv_action_refresh),
+                        onAction = { refreshTrigger += 1 },
+                      )
+                    }
+                  }
+
+                  TvNavSection.SETTINGS -> SectionScaffold(
+                    title = stringResource(id = R.string.tv_settings_title),
+                    subtitle = stringResource(id = R.string.tv_settings_subtitle),
+                  ) {
+                    TvSettingsSection(
+                      phoneName = phoneName,
+                      photoCount = photoItems.size,
+                      videoCount = videoItems.size,
+                      albumCount = albumGroups.size,
+                      showMetrics = showMetrics,
+                      onToggleMetrics = { showMetrics = !showMetrics },
+                      onRefresh = { refreshTrigger += 1 },
+                      onOpenJournal = onOpenJournal,
+                      onDisconnect = onDisconnect,
+                    )
+                  }
+                }
               }
             }
           }
@@ -468,104 +668,31 @@ fun TvConnectedMediaScreen(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun TvMediaGridTile(
-  item: MediaItem,
-  mediaClient: TvMediaClient,
-  onClick: () -> Unit,
+private fun SectionScaffold(
+  title: String,
+  subtitle: String,
+  content: @Composable () -> Unit,
 ) {
-  var bitmap by remember(item.id) { mutableStateOf<Bitmap?>(null) }
-  var hasError by remember(item.id) { mutableStateOf(false) }
-  val scope = rememberCoroutineScope()
-
-  // Charge la miniature à l'affichage et ANNULE immédiatement si la tuile sort de l'écran.
-  DisposableEffect(item.id, mediaClient) {
-    val job: Job = scope.launch {
-      hasError = false
-      runCatching {
-        mediaClient.fetchThumbnail(item, targetWidth = 360, targetHeight = 240).bytes
-      }.onSuccess { bytes ->
-        val decoded = withContext(Dispatchers.Default) {
-          BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        }
-        if (decoded != null) {
-          bitmap = decoded
-        } else {
-          hasError = true
-        }
-      }.onFailure {
-        hasError = true
-      }
-    }
-    onDispose {
-      job.cancel()
-      mediaClient.cancelByTagPrefix("thumb_${item.id}")
-    }
-  }
-
-  Card(
-    onClick = onClick,
-    colors = CardDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-    border = CardDefaults.border(
-      focusedBorder = Border(BorderStroke(3.dp, MaterialTheme.colorScheme.primary)),
-    ),
+  Column(
     modifier = Modifier
-      .aspectRatio(4f / 3f)
-      .fillMaxWidth()
-      .testTag("tv_tile_${item.id}"),
+      .fillMaxSize()
+      .padding(top = 24.dp),
+    verticalArrangement = Arrangement.spacedBy(16.dp),
   ) {
-    Box(modifier = Modifier.fillMaxSize()) {
-      val bmp = bitmap
-      if (bmp != null) {
-        Image(
-          bitmap = bmp.asImageBitmap(),
-          contentDescription = item.displayName,
-          contentScale = ContentScale.Crop,
-          modifier = Modifier.fillMaxSize(),
-        )
-      } else if (hasError) {
-        Column(
-          modifier = Modifier.align(Alignment.Center),
-          horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.BrokenImage,
-            contentDescription = stringResource(id = R.string.tv_tile_error),
-            tint = MaterialTheme.colorScheme.tertiary,
-            modifier = Modifier.size(28.dp),
-          )
-          Text(
-            text = stringResource(id = R.string.tv_tile_error),
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.tertiary,
-          )
-        }
-      }
-      if (item.type == MediaType.VIDEO) {
-        Icon(
-          imageVector = Icons.Rounded.PlayCircleOutline,
-          contentDescription = stringResource(id = R.string.tv_badge_video),
-          tint = Color.White,
-          modifier = Modifier
-            .align(Alignment.Center)
-            .size(38.dp),
-        )
-      }
-      Box(
-        modifier = Modifier
-          .align(Alignment.BottomStart)
-          .fillMaxWidth()
-          .background(Color.Black.copy(alpha = 0.55f))
-          .padding(horizontal = 8.dp, vertical = 4.dp),
-      ) {
-        Text(
-          text = item.displayName,
-          style = MaterialTheme.typography.bodyMedium,
-          color = Color.White,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      Text(
+        text = title,
+        style = MaterialTheme.typography.displaySmall,
+        color = MaterialTheme.colorScheme.onBackground,
+      )
+      Text(
+        text = subtitle,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+      content()
     }
   }
 }
@@ -575,10 +702,14 @@ private fun TvMediaGridTile(
 private fun TvFullscreenPhotoViewer(
   items: List<MediaItem>,
   currentIndex: Int,
+  isSlideshow: Boolean,
+  isFavorite: Boolean,
   mediaClient: TvMediaClient,
   prefetcher: PhotoPrefetcher,
   tvWidth: Int,
   tvHeight: Int,
+  remotePlaybackSignal: Pair<Int, RemotePlaybackAction>?,
+  onToggleFavorite: () -> Unit,
   onChangeIndex: (Int) -> Unit,
   onClose: () -> Unit,
 ) {
@@ -588,11 +719,15 @@ private fun TvFullscreenPhotoViewer(
   var displayedBitmap by remember(item.id) { mutableStateOf<Bitmap?>(null) }
   var viewerError by remember(item.id) { mutableStateOf<String?>(null) }
 
-  // Mode immersif strict : aucune info à l'écran par défaut.
-  // N'apparaît que sur appui OK, puis disparaît automatiquement après 3 s.
+  // Mode immersif strict (PARTIE 1) : aucune info affichée par défaut.
   var showInfoOverlay by remember { mutableStateOf(false) }
   var overlayTrigger by remember { mutableIntStateOf(0) }
+  var overlayStatusToast by remember { mutableStateOf<String?>(null) }
   var currentClockText by remember { mutableStateOf("") }
+  var slideshowPlaying by remember(isSlideshow) { mutableStateOf(isSlideshow) }
+
+  val favAddedMsg = stringResource(id = R.string.tv_favorite_added)
+  val favRemovedMsg = stringResource(id = R.string.tv_favorite_removed)
 
   LaunchedEffect(Unit) {
     viewerFocus.requestFocus()
@@ -603,11 +738,32 @@ private fun TvFullscreenPhotoViewer(
       currentClockText = SimpleDateFormat("HH:mm", Locale.FRANCE).format(Date())
       delay(3_000L)
       showInfoOverlay = false
+      overlayStatusToast = null
     }
   }
 
-  // 1) Affiche la miniature immédiatement, 2) charge l'image à la résolution réelle de la TV,
-  // 3) précharge les 3 suivantes et la précédente.
+  // Avance automatique toutes les 5 s en mode diaporama (avec boucle)
+  LaunchedEffect(isSlideshow, slideshowPlaying, currentIndex, items.size) {
+    if (isSlideshow && slideshowPlaying && items.size > 1) {
+      delay(5_000L)
+      val nextIdx = (currentIndex + 1) % items.size
+      onChangeIndex(nextIdx)
+    }
+  }
+
+  // Commandes Lecture/Pause provenant du téléphone en mode diaporama
+  var lastSignalId by remember { mutableIntStateOf(remotePlaybackSignal?.first ?: 0) }
+  LaunchedEffect(remotePlaybackSignal) {
+    val signal = remotePlaybackSignal ?: return@LaunchedEffect
+    if (signal.first == lastSignalId) return@LaunchedEffect
+    lastSignalId = signal.first
+    if (isSlideshow) {
+      slideshowPlaying = signal.second == RemotePlaybackAction.PLAY
+      showInfoOverlay = true
+      overlayTrigger += 1
+    }
+  }
+
   LaunchedEffect(item.id, tvWidth, tvHeight) {
     viewerError = null
 
@@ -650,24 +806,39 @@ private fun TvFullscreenPhotoViewer(
         if (event.type == KeyEventType.KeyDown) {
           when (event.key) {
             Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-              if (showInfoOverlay) {
+              if (isSlideshow) {
+                slideshowPlaying = !slideshowPlaying
+                showInfoOverlay = true
+                overlayTrigger += 1
+              } else if (showInfoOverlay) {
                 showInfoOverlay = false
+                overlayStatusToast = null
               } else {
                 showInfoOverlay = true
                 overlayTrigger += 1
               }
               true
             }
+            Key.DirectionUp -> {
+              val willBeFav = !isFavorite
+              onToggleFavorite()
+              overlayStatusToast = if (willBeFav) favAddedMsg else favRemovedMsg
+              showInfoOverlay = true
+              overlayTrigger += 1
+              true
+            }
             Key.DirectionRight -> {
-              if (currentIndex < items.lastIndex) {
-                onChangeIndex(currentIndex + 1)
+              if (items.size > 1) {
+                val next = if (isSlideshow) (currentIndex + 1) % items.size else (currentIndex + 1).coerceAtMost(items.lastIndex)
+                if (next != currentIndex) onChangeIndex(next)
                 if (showInfoOverlay) overlayTrigger += 1
               }
               true
             }
             Key.DirectionLeft -> {
-              if (currentIndex > 0) {
-                onChangeIndex(currentIndex - 1)
+              if (items.size > 1) {
+                val prev = if (isSlideshow) (currentIndex - 1 + items.size) % items.size else (currentIndex - 1).coerceAtLeast(0)
+                if (prev != currentIndex) onChangeIndex(prev)
                 if (showInfoOverlay) overlayTrigger += 1
               }
               true
@@ -685,25 +856,32 @@ private fun TvFullscreenPhotoViewer(
       .testTag("tv_fullscreen_viewer"),
     contentAlignment = Alignment.Center,
   ) {
-    val bmp = displayedBitmap
-    if (bmp != null) {
-      Image(
-        bitmap = bmp.asImageBitmap(),
-        contentDescription = item.displayName,
-        contentScale = ContentScale.Fit,
-        modifier = Modifier.fillMaxSize(),
-      )
-    } else if (viewerError != null) {
-      Text(
-        text = stringResource(id = R.string.tv_viewer_error, viewerError!!),
-        style = MaterialTheme.typography.bodyLarge,
-        color = MaterialTheme.colorScheme.tertiary,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.padding(horizontal = 48.dp),
-      )
+    Crossfade(
+      targetState = displayedBitmap,
+      animationSpec = tween(durationMillis = if (isSlideshow) 480 else 180),
+      label = "viewer_photo_crossfade",
+      modifier = Modifier.fillMaxSize(),
+    ) { bmp ->
+      if (bmp != null) {
+        Image(
+          bitmap = bmp.asImageBitmap(),
+          contentDescription = item.displayName,
+          contentScale = ContentScale.Fit,
+          modifier = Modifier.fillMaxSize(),
+        )
+      } else if (viewerError != null) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+          Text(
+            text = stringResource(id = R.string.tv_viewer_error, viewerError!!),
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.tertiary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 48.dp),
+          )
+        }
+      }
     }
 
-    // Informations affichées uniquement après appui sur OK, masquées automatiquement après 3 s.
     AnimatedVisibility(
       visible = showInfoOverlay,
       enter = fadeIn(animationSpec = tween(durationMillis = 180)),
@@ -713,14 +891,15 @@ private fun TvFullscreenPhotoViewer(
         .fillMaxWidth()
         .testTag("tv_viewer_info_overlay"),
     ) {
-      val dateLabel = remember(item.dateTakenMillis) {
-        if (item.dateTakenMillis > 0L) {
-          SimpleDateFormat("d MMM yyyy", Locale.FRANCE).format(Date(item.dateTakenMillis))
-        } else {
-          ""
-        }
-      }
+      val dateLabel = remember(item.dateTakenMillis) { formatFrenchDate(item.dateTakenMillis) }
       val metaParts = buildList {
+        if (isSlideshow) {
+          add(
+            stringResource(
+              id = if (slideshowPlaying) R.string.tv_badge_slideshow else R.string.tv_badge_slideshow_paused,
+            )
+          )
+        }
         add(stringResource(id = R.string.tv_viewer_counter, currentIndex + 1, items.size))
         if (item.albumName.isNotBlank()) add(item.albumName)
         if (dateLabel.isNotBlank()) add(dateLabel)
@@ -732,26 +911,48 @@ private fun TvFullscreenPhotoViewer(
           .fillMaxWidth()
           .background(
             Brush.verticalGradient(
-              colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f)),
+              colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f)),
             )
           )
           .padding(horizontal = 40.dp, vertical = 28.dp),
       ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-          Text(
-            text = item.displayName,
-            style = MaterialTheme.typography.headlineSmall,
-            color = Color.White,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Icon(
+              imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+              contentDescription = stringResource(id = R.string.tv_badge_favorite),
+              tint = if (isFavorite) TvFavoriteRose else Color.White.copy(alpha = 0.72f),
+              modifier = Modifier.size(24.dp),
+            )
+            Text(
+              text = item.displayName,
+              style = MaterialTheme.typography.headlineSmall,
+              color = Color.White,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f),
+            )
+            val toast = overlayStatusToast
+            if (toast != null) {
+              Text(
+                text = toast,
+                style = MaterialTheme.typography.labelLarge,
+                color = TvFavoriteRose,
+              )
+            }
+          }
           Text(
             text = metaParts.joinToString("  •  "),
             style = MaterialTheme.typography.bodyLarge,
             color = Color.White.copy(alpha = 0.88f),
           )
           Text(
-            text = stringResource(id = R.string.tv_viewer_hint),
+            text = stringResource(
+              id = if (isSlideshow) R.string.tv_slideshow_hint else R.string.tv_viewer_hint,
+            ),
             style = MaterialTheme.typography.bodyMedium,
             color = Color.White.copy(alpha = 0.65f),
           )
@@ -770,7 +971,7 @@ private fun MetricsHudOverlay(
 ) {
   val cacheMb = cacheUsedBytes / (1024.0 * 1024.0)
   Surface(
-    colors = SurfaceDefaults.colors(containerColor = Color(0xCC0F141E)),
+    colors = SurfaceDefaults.colors(containerColor = TvGlassSurface),
     shape = RoundedCornerShape(14.dp),
     border = Border(BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f))),
     modifier = modifier.testTag("tv_metrics_hud"),

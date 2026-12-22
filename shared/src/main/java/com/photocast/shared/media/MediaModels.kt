@@ -17,6 +17,8 @@ data class MediaItem(
   val height: Int,
   val sizeBytes: Long,
   val durationMillis: Long = 0L,
+  val isFavorite: Boolean = false,
+  val locationLabel: String? = null,
 )
 
 data class MediaPage(

@@ -236,7 +236,7 @@ class MediaStoreMediaProvider(
 
   private fun queryImages(allowedAlbums: Set<String>): List<MediaItem> {
     val items = mutableListOf<MediaItem>()
-    val projection = arrayOf(
+    val baseProjection = arrayOf(
       MediaStore.Images.Media._ID,
       MediaStore.Images.Media.DISPLAY_NAME,
       MediaStore.Images.Media.BUCKET_ID,
@@ -248,6 +248,11 @@ class MediaStoreMediaProvider(
       MediaStore.Images.Media.HEIGHT,
       MediaStore.Images.Media.SIZE,
     )
+    val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      baseProjection + MediaStore.MediaColumns.IS_FAVORITE
+    } else {
+      baseProjection
+    }
     runCatching {
       resolver.query(
         MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
@@ -266,6 +271,11 @@ class MediaStoreMediaProvider(
         val wCol = cursor.getColumnIndex(MediaStore.Images.Media.WIDTH)
         val hCol = cursor.getColumnIndex(MediaStore.Images.Media.HEIGHT)
         val sizeCol = cursor.getColumnIndex(MediaStore.Images.Media.SIZE)
+        val favCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+          cursor.getColumnIndex(MediaStore.MediaColumns.IS_FAVORITE)
+        } else {
+          -1
+        }
 
         while (cursor.moveToNext()) {
           val bucketId = if (bucketIdCol >= 0) cursor.getString(bucketIdCol) ?: "default" else "default"
@@ -289,6 +299,7 @@ class MediaStoreMediaProvider(
               width = if (wCol >= 0) cursor.getInt(wCol) else 0,
               height = if (hCol >= 0) cursor.getInt(hCol) else 0,
               sizeBytes = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L,
+              isFavorite = favCol >= 0 && cursor.getInt(favCol) == 1,
             )
           )
         }
@@ -299,7 +310,7 @@ class MediaStoreMediaProvider(
 
   private fun queryVideos(allowedAlbums: Set<String>): List<MediaItem> {
     val items = mutableListOf<MediaItem>()
-    val projection = arrayOf(
+    val baseProjection = arrayOf(
       MediaStore.Video.Media._ID,
       MediaStore.Video.Media.DISPLAY_NAME,
       MediaStore.Video.Media.BUCKET_ID,
@@ -312,6 +323,11 @@ class MediaStoreMediaProvider(
       MediaStore.Video.Media.SIZE,
       MediaStore.Video.Media.DURATION,
     )
+    val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      baseProjection + MediaStore.MediaColumns.IS_FAVORITE
+    } else {
+      baseProjection
+    }
     runCatching {
       resolver.query(
         MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
@@ -331,6 +347,11 @@ class MediaStoreMediaProvider(
         val hCol = cursor.getColumnIndex(MediaStore.Video.Media.HEIGHT)
         val sizeCol = cursor.getColumnIndex(MediaStore.Video.Media.SIZE)
         val durCol = cursor.getColumnIndex(MediaStore.Video.Media.DURATION)
+        val favCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+          cursor.getColumnIndex(MediaStore.MediaColumns.IS_FAVORITE)
+        } else {
+          -1
+        }
 
         while (cursor.moveToNext()) {
           val bucketId = if (bucketIdCol >= 0) cursor.getString(bucketIdCol) ?: "default" else "default"
@@ -355,6 +376,7 @@ class MediaStoreMediaProvider(
               height = if (hCol >= 0) cursor.getInt(hCol) else 0,
               sizeBytes = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L,
               durationMillis = if (durCol >= 0) cursor.getLong(durCol) else 0L,
+              isFavorite = favCol >= 0 && cursor.getInt(favCol) == 1,
             )
           )
         }
