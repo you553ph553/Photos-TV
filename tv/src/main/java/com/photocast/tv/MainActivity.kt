@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.LockClock
 import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -126,6 +127,7 @@ class MainActivity : ComponentActivity() {
 
         val logEntries by PhotoCastLog.entries.collectAsStateWithLifecycle()
         var showJournal by remember { mutableStateOf(false) }
+        var showUpdates by remember { mutableStateOf(false) }
 
         val connectedState = liveState as? TvPairingState.Connected
         val mediaHost = connectedState?.mediaHost
@@ -176,8 +178,17 @@ class MainActivity : ComponentActivity() {
           mediaClient = activeMediaClient,
           logEntries = logEntries,
           showJournal = showJournal,
-          onOpenJournal = { showJournal = true },
+          showUpdates = showUpdates,
+          onOpenJournal = {
+            showUpdates = false
+            showJournal = true
+          },
           onCloseJournal = { showJournal = false },
+          onOpenUpdates = {
+            showJournal = false
+            showUpdates = true
+          },
+          onCloseUpdates = { showUpdates = false },
           onClearLogs = {
             PhotoCastLog.clear()
             TvCrashReporter.clearPersistedCrashes(this@MainActivity)
@@ -188,6 +199,7 @@ class MainActivity : ComponentActivity() {
           },
           onDisconnect = {
             showJournal = false
+            showUpdates = false
             isImmersiveViewerActive = false
             applyImmersiveSystemBars(false)
             activeMediaClient?.close()
@@ -276,8 +288,11 @@ private fun TvPairingScreen(
   mediaClient: TvMediaClient?,
   logEntries: List<LogEntry>,
   showJournal: Boolean,
+  showUpdates: Boolean,
   onOpenJournal: () -> Unit,
   onCloseJournal: () -> Unit,
+  onOpenUpdates: () -> Unit,
+  onCloseUpdates: () -> Unit,
   onClearLogs: () -> Unit,
   onFullscreenChanged: (Boolean) -> Unit,
   onDisconnect: () -> Unit,
@@ -302,6 +317,10 @@ private fun TvPairingScreen(
         onClear = onClearLogs,
         onBack = onCloseJournal,
       )
+    } else if (showUpdates) {
+      TvUpdateScreen(
+        onBack = onCloseUpdates,
+      )
     } else {
       when (pairingState) {
         is TvPairingState.Waiting -> Box(
@@ -314,6 +333,7 @@ private fun TvPairingScreen(
             tvName = tvName,
             addressLabel = addressLabel,
             onOpenJournal = onOpenJournal,
+            onOpenUpdates = onOpenUpdates,
           )
         }
         is TvPairingState.ShowingCode -> TvCodeContent(state = pairingState)
@@ -324,6 +344,7 @@ private fun TvPairingScreen(
               phoneName = pairingState.phoneName,
               mediaClient = mediaClient,
               onOpenJournal = onOpenJournal,
+              onOpenUpdates = onOpenUpdates,
               onFullscreenChanged = onFullscreenChanged,
               onDisconnect = onDisconnect,
             )
@@ -346,6 +367,7 @@ private fun TvWaitingContent(
   tvName: String,
   addressLabel: String?,
   onOpenJournal: () -> Unit,
+  onOpenUpdates: () -> Unit,
 ) {
   Row(
     modifier = Modifier.fillMaxWidth(),
@@ -416,26 +438,50 @@ private fun TvWaitingContent(
         }
       }
 
-      Button(
-        onClick = onOpenJournal,
-        colors = ButtonDefaults.colors(
-          containerColor = MaterialTheme.colorScheme.surfaceVariant,
-          contentColor = MaterialTheme.colorScheme.onBackground,
-          focusedContainerColor = MaterialTheme.colorScheme.primary,
-          focusedContentColor = MaterialTheme.colorScheme.onPrimary,
-        ),
-        modifier = Modifier.testTag("tv_waiting_journal_button"),
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.ReceiptLong,
-          contentDescription = null,
-          modifier = Modifier.size(18.dp),
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-          text = stringResource(id = R.string.tv_action_journal),
-          style = MaterialTheme.typography.labelLarge,
-        )
+      Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Button(
+          onClick = onOpenJournal,
+          colors = ButtonDefaults.colors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            contentColor = MaterialTheme.colorScheme.onBackground,
+            focusedContainerColor = MaterialTheme.colorScheme.primary,
+            focusedContentColor = MaterialTheme.colorScheme.onPrimary,
+          ),
+          modifier = Modifier.testTag("tv_waiting_journal_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.ReceiptLong,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            text = stringResource(id = R.string.tv_action_journal),
+            style = MaterialTheme.typography.labelLarge,
+          )
+        }
+
+        Button(
+          onClick = onOpenUpdates,
+          colors = ButtonDefaults.colors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            contentColor = MaterialTheme.colorScheme.onBackground,
+            focusedContainerColor = MaterialTheme.colorScheme.primary,
+            focusedContentColor = MaterialTheme.colorScheme.onPrimary,
+          ),
+          modifier = Modifier.testTag("tv_waiting_updates_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.SystemUpdate,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            text = stringResource(id = R.string.tv_action_updates),
+            style = MaterialTheme.typography.labelLarge,
+          )
+        }
       }
     }
 

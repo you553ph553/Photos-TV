@@ -110,6 +110,7 @@ fun TvConnectedMediaScreen(
   phoneName: String,
   mediaClient: TvMediaClient,
   onOpenJournal: () -> Unit,
+  onOpenUpdates: () -> Unit,
   onFullscreenChanged: (Boolean) -> Unit,
   onDisconnect: () -> Unit,
 ) {
@@ -816,6 +817,7 @@ fun TvConnectedMediaScreen(
                       onToggleMetrics = { showMetrics = !showMetrics },
                       onRefresh = { refreshTrigger += 1 },
                       onOpenJournal = onOpenJournal,
+                      onOpenUpdates = onOpenUpdates,
                       onDisconnect = onDisconnect,
                     )
                   }

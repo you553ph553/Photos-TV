@@ -577,6 +577,8 @@ private fun DiscoveryHomeContent(
       }
     }
   }
+
+  PhoneUpdateCard()
 }
 
 @Composable

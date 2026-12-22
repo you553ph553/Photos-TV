@@ -147,4 +147,27 @@
 
     <string name="cd_tv_banner">Bannière PhotoCast TV</string>
     <string name="cd_tv_icon">Icône PhotoCast TV</string>
+
+    <!-- Mises à jour GitHub Releases -->
+    <string name="tv_action_updates">Mises à jour</string>
+    <string name="tv_update_title">Mises à jour</string>
+    <string name="tv_update_current_version">Version installée : %1$s</string>
+    <string name="tv_update_repo_label">Dépôt GitHub (proprietaire/depot)</string>
+    <string name="tv_update_repo_placeholder">proprietaire/depot</string>
+    <string name="tv_update_prerelease_on">Préversions (dev) : incluses</string>
+    <string name="tv_update_prerelease_off">Préversions (dev) : exclues</string>
+    <string name="tv_update_check_action">Vérifier les mises à jour</string>
+    <string name="tv_update_checking">Vérification…</string>
+    <string name="tv_update_up_to_date">À jour (%1$s)</string>
+    <string name="tv_update_available_title">Nouvelle version : %1$s</string>
+    <string name="tv_update_available_prerelease">Nouvelle préversion : %1$s</string>
+    <string name="tv_update_published_date">Publiée le %1$s</string>
+    <string name="tv_update_no_release">Aucune release trouvée sur %1$s.</string>
+    <string name="tv_update_invalid_repo">Format invalide. Utilise proprietaire/depot ou l’URL GitHub.</string>
+    <string name="tv_update_repo_missing">Renseigne d’abord le dépôt GitHub (proprietaire/depot).</string>
+    <string name="tv_update_download_in_browser">Télécharger l’APK (navigateur)</string>
+    <string name="tv_update_open_release">Ouvrir la release</string>
+    <string name="tv_update_no_browser">Aucun navigateur installé sur la TV. Ouvre ce lien depuis un autre appareil : %1$s</string>
+    <string name="tv_update_unsafe_url">Lien de mise à jour refusé (domaine non GitHub HTTPS).</string>
+    <string name="tv_update_browser_note">La vérification contacte uniquement GitHub sur demande. Le téléchargement et l’installation passent par le navigateur système.</string>
 </resources>

@@ -1098,6 +1098,8 @@ private fun SettingsTabContent(
       }
     }
 
+    PhoneUpdateCard()
+
     Card(
       shape = MaterialTheme.shapes.medium,
       colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),

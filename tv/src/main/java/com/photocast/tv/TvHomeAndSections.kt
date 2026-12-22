@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.runtime.Composable
@@ -659,6 +660,7 @@ fun TvSettingsSection(
   onToggleMetrics: () -> Unit,
   onRefresh: () -> Unit,
   onOpenJournal: () -> Unit,
+  onOpenUpdates: () -> Unit,
   onDisconnect: () -> Unit,
 ) {
   Column(
@@ -771,6 +773,25 @@ fun TvSettingsSection(
         )
         Spacer(modifier = Modifier.width(8.dp))
         Text(text = stringResource(id = R.string.tv_action_journal), style = MaterialTheme.typography.labelLarge)
+      }
+
+      Button(
+        onClick = onOpenUpdates,
+        colors = ButtonDefaults.colors(
+          containerColor = TvGlassSurface,
+          contentColor = MaterialTheme.colorScheme.onBackground,
+          focusedContainerColor = MaterialTheme.colorScheme.primary,
+          focusedContentColor = MaterialTheme.colorScheme.onPrimary,
+        ),
+        modifier = Modifier.testTag("tv_settings_updates_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.SystemUpdate,
+          contentDescription = null,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(text = stringResource(id = R.string.tv_action_updates), style = MaterialTheme.typography.labelLarge)
       }
 
       Button(

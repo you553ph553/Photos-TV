@@ -13,6 +13,15 @@ android {
     targetSdk = 37
     versionCode = 1
     versionName = "0.1.0"
+    val rawGithubRepo = (project.findProperty("githubRepo") as String?)
+      ?: System.getenv("GITHUB_REPOSITORY")
+      ?: ""
+    val safeGithubRepo = rawGithubRepo.trim().takeIf {
+      Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$").matches(it)
+    }.orEmpty()
+    val buildRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
+    buildConfigField("String", "GITHUB_REPO", "\"$safeGithubRepo\"")
+    buildConfigField("int", "BUILD_RUN_NUMBER", "$buildRunNumber")
   }
 
   buildTypes {

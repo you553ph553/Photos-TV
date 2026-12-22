@@ -90,4 +90,25 @@
     <string name="action_remove_music">Retirer</string>
     <string name="notif_action_stop">Arrêter</string>
     <string name="cd_phone_icon">Icône PhotoCast</string>
+
+    <!-- Mises à jour GitHub Releases -->
+    <string name="update_section_title">Mises à jour</string>
+    <string name="update_current_version">Version installée : %1$s</string>
+    <string name="update_repo_label">Dépôt GitHub</string>
+    <string name="update_repo_placeholder">proprietaire/depot</string>
+    <string name="update_include_prereleases">Inclure les préversions (dev)</string>
+    <string name="update_check_action">Vérifier les mises à jour</string>
+    <string name="update_checking">Vérification sur GitHub…</string>
+    <string name="update_up_to_date">À jour (%1$s)</string>
+    <string name="update_available_title">Nouvelle version disponible : %1$s</string>
+    <string name="update_available_prerelease">Nouvelle préversion : %1$s</string>
+    <string name="update_published_date">Publiée le %1$s</string>
+    <string name="update_no_release">Aucune release trouvée sur %1$s.</string>
+    <string name="update_invalid_repo">Format invalide. Saisis proprietaire/depot ou l’URL GitHub.</string>
+    <string name="update_repo_missing">Renseigne d’abord le dépôt GitHub (proprietaire/depot).</string>
+    <string name="update_download_in_browser">Télécharger l’APK (navigateur)</string>
+    <string name="update_open_release">Ouvrir la release</string>
+    <string name="update_no_browser">Aucun navigateur disponible pour ouvrir le lien.</string>
+    <string name="update_unsafe_url">Lien de mise à jour refusé (domaine non GitHub HTTPS).</string>
+    <string name="update_browser_note">La vérification contacte uniquement GitHub sur demande. Le téléchargement et l’installation s’effectuent via le navigateur système.</string>
 </resources>
