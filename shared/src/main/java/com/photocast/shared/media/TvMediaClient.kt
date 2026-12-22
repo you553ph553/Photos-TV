@@ -26,8 +26,10 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.ConnectionSpec
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.TlsVersion
 import okhttp3.WebSocket
@@ -52,13 +54,17 @@ class TvMediaClient(
   private val port: Int,
   private val pinnedPhoneFingerprint: String,
   private val sessionToken: String,
+  private val cacheBudget: CacheBudget = ImageSamplingMath.computeCacheBudgetBytes(
+    Runtime.getRuntime().maxMemory()
+  ),
 ) {
 
   private val urlHost: String = LocalNetworkValidator.formatUrlHost(host)
   val baseUrl: String = "https://$urlHost:$port"
 
-  val thumbCache = MediaMemoryCache(maxBytes = 16 * 1024 * 1024)
-  val photoCache = MediaMemoryCache(maxBytes = 48 * 1024 * 1024)
+  val totalCacheBudgetBytes: Int = cacheBudget.totalBytes
+  val thumbCache = MediaMemoryCache(maxBytes = cacheBudget.thumbBytes)
+  val photoCache = MediaMemoryCache(maxBytes = cacheBudget.photoBytes)
 
   private val _latestMetrics = MutableStateFlow<LoadMetrics?>(null)
   val latestMetrics: StateFlow<LoadMetrics?> = _latestMetrics.asStateFlow()
@@ -245,7 +251,35 @@ class TvMediaClient(
     }
   }
 
+  suspend fun reportPlaybackStatus(status: PlaybackStatusReport): Boolean {
+    val url = "$baseUrl/api/status"
+    val json = PairingProtocol.gson.toJson(status)
+    val body = json.toRequestBody("application/json; charset=utf-8".toMediaType())
+    val request = authenticatedRequest(url).post(body).build()
+    return runCatching {
+      suspendCancellableCoroutine<Boolean> { cont ->
+        val call = client.newCall(request)
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+          override fun onFailure(call: Call, e: IOException) {
+            if (cont.isActive) cont.resume(false)
+          }
+
+          override fun onResponse(call: Call, response: Response) {
+            response.use { res ->
+              if (cont.isActive) cont.resume(res.isSuccessful)
+            }
+          }
+        })
+      }
+    }.getOrDefault(false)
+  }
+
   fun connectCommandsWebSocket(onCommand: (RemoteCommand) -> Unit) {
+    connectCommandsWebSocketMessages { msg -> onCommand(msg.command) }
+  }
+
+  fun connectCommandsWebSocketMessages(onMessage: (RemoteCommandMessage) -> Unit) {
     activeWebSocket?.cancel()
     val wsUrl = "wss://$urlHost:$port/ws"
     val request = authenticatedRequest(wsUrl).build()
@@ -261,7 +295,7 @@ class TvMediaClient(
             PairingProtocol.gson.fromJson(text, RemoteCommandMessage::class.java)
           }.getOrNull() ?: return
           PhotoCastLog.info("WebSocket TV", "Commande reçue : ${msg.command}")
-          onCommand(msg.command)
+          onMessage(msg)
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {

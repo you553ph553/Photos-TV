@@ -1,6 +1,7 @@
 package com.photocast.phone
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
@@ -15,7 +16,10 @@ import com.photocast.shared.diag.PhotoCastLog
 import com.photocast.shared.media.AlbumInfo
 import com.photocast.shared.media.MusicTrackInfo
 import com.photocast.shared.media.PhoneMediaServer
+import com.photocast.shared.media.PlaybackStatusReport
 import com.photocast.shared.media.RemoteCommand
+import com.photocast.shared.media.RemoteCommandMessage
+import com.photocast.shared.media.SlideshowTransition
 import com.photocast.shared.net.ActiveTvSession
 import com.photocast.shared.net.ChallengeResult
 import com.photocast.shared.net.MediaReadyResult
@@ -23,6 +27,7 @@ import com.photocast.shared.net.PairingResult
 import com.photocast.shared.net.PendingTvChallenge
 import com.photocast.shared.net.PhonePairingClient
 import com.photocast.shared.security.LocalNetworkValidator
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -90,12 +95,34 @@ class PhonePairingViewModel(application: Application) : AndroidViewModel(applica
   private val _musicTrack = MutableStateFlow(MusicTrackInfo())
   val musicTrack: StateFlow<MusicTrackInfo> = _musicTrack.asStateFlow()
 
+  private val _playbackStatus = MutableStateFlow(PlaybackStatusReport())
+  val playbackStatus: StateFlow<PlaybackStatusReport> = _playbackStatus.asStateFlow()
+
+  private val _slideshowSpeedSeconds = MutableStateFlow(5)
+  val slideshowSpeedSeconds: StateFlow<Int> = _slideshowSpeedSeconds.asStateFlow()
+
+  private val _slideshowTransition = MutableStateFlow(SlideshowTransition.FADE)
+  val slideshowTransition: StateFlow<SlideshowTransition> = _slideshowTransition.asStateFlow()
+
+  private val _musicVolume = MutableStateFlow(0.8f)
+  val musicVolume: StateFlow<Float> = _musicVolume.asStateFlow()
+
+  private val _musicEnabled = MutableStateFlow(true)
+  val musicEnabled: StateFlow<Boolean> = _musicEnabled.asStateFlow()
+
   val logEntries: StateFlow<List<LogEntry>> = PhotoCastLog.entries
 
   private var searchTimeoutJob: Job? = null
   private var countdownJob: Job? = null
   private var heartbeatJob: Job? = null
   private var mediaNotifyJob: Job? = null
+  private var mediaBroadcastJob: Job? = null
+
+  private val albumSelectionLock = Any()
+  private val isRefreshingAlbums = AtomicBoolean(false)
+
+  @Volatile
+  private var lastBroadcastedAlbumIds: Set<String> = emptySet()
 
   init {
     PhotoCastServerService.attachStopCallback {
@@ -110,31 +137,38 @@ class PhonePairingViewModel(application: Application) : AndroidViewModel(applica
   }
 
   fun refreshAlbums() {
+    if (!isRefreshingAlbums.compareAndSet(false, true)) return
     viewModelScope.launch(Dispatchers.IO) {
-      val list = mediaProvider.listAlbums()
-      _albums.value = list
-      val currentSelected = _selectedAlbumIds.value.filter { id -> list.any { it.id == id } }.toSet()
-      val effective = if (currentSelected.isEmpty() && list.isNotEmpty() && _selectedAlbumIds.value.isEmpty()) {
-        // Ne partage rien automatiquement tant que l'utilisateur n'a pas coché un album.
-        emptySet()
-      } else {
-        currentSelected
-      }
-      _selectedAlbumIds.value = effective
-      mediaProvider.setSharedAlbums(effective)
-      if (effective.isNotEmpty()) {
-        PhotoCastServerService.broadcastCommand(RemoteCommand.MEDIA_UPDATED)
+      try {
+        val list = mediaProvider.listAlbums()
+        // Ne modifie jamais la sélection de l'utilisateur ni ne diffuse MEDIA_UPDATED ici :
+        // seule une action explicite de l'utilisateur (toggleAlbum) change les albums partagés.
+        _albums.value = list
+      } finally {
+        isRefreshingAlbums.set(false)
       }
     }
   }
 
   fun toggleAlbum(albumId: String) {
-    val current = _selectedAlbumIds.value
-    val next = if (current.contains(albumId)) current - albumId else current + albumId
-    _selectedAlbumIds.value = next
-    mediaProvider.setSharedAlbums(next)
+    val next: Set<String>
+    synchronized(albumSelectionLock) {
+      val current = _selectedAlbumIds.value
+      next = if (current.contains(albumId)) current - albumId else current + albumId
+      if (next == current) return
+      _selectedAlbumIds.value = next
+      mediaProvider.setSharedAlbums(next)
+    }
     PhotoCastLog.info("Albums", "Sélection mise à jour : ${next.size} album(s) partagé(s).")
-    viewModelScope.launch(Dispatchers.IO) {
+    scheduleMediaUpdatedBroadcast(next)
+  }
+
+  private fun scheduleMediaUpdatedBroadcast(selectedSnapshot: Set<String>) {
+    mediaBroadcastJob?.cancel()
+    mediaBroadcastJob = viewModelScope.launch(Dispatchers.IO) {
+      delay(250L)
+      if (selectedSnapshot == lastBroadcastedAlbumIds) return@launch
+      lastBroadcastedAlbumIds = selectedSnapshot
       PhotoCastServerService.broadcastCommand(RemoteCommand.MEDIA_UPDATED)
     }
   }
@@ -161,6 +195,62 @@ class PhonePairingViewModel(application: Application) : AndroidViewModel(applica
       PhotoCastServerService.broadcastCommand(RemoteCommand.MUSIC_UPDATED)
     }
   }
+
+  fun setSlideshowSpeed(seconds: Int) {
+    val safe = seconds.coerceIn(3, 30)
+    _slideshowSpeedSeconds.value = safe
+    viewModelScope.launch(Dispatchers.IO) {
+      PhotoCastServerService.broadcastCommandMessage(
+        RemoteCommandMessage(
+          command = RemoteCommand.SET_SPEED,
+          intervalSeconds = safe,
+        )
+      )
+    }
+  }
+
+  fun setSlideshowTransition(transition: SlideshowTransition) {
+    _slideshowTransition.value = transition
+    viewModelScope.launch(Dispatchers.IO) {
+      PhotoCastServerService.broadcastCommandMessage(
+        RemoteCommandMessage(
+          command = RemoteCommand.SET_TRANSITION,
+          transitionName = transition.name,
+        )
+      )
+    }
+  }
+
+  fun setMusicVolume(volume: Float) {
+    val safe = volume.coerceIn(0f, 1f)
+    _musicVolume.value = safe
+    viewModelScope.launch(Dispatchers.IO) {
+      PhotoCastServerService.broadcastCommandMessage(
+        RemoteCommandMessage(
+          command = RemoteCommand.SET_MUSIC_VOLUME,
+          musicVolume = safe,
+        )
+      )
+    }
+  }
+
+  fun setMusicEnabled(enabled: Boolean) {
+    _musicEnabled.value = enabled
+    viewModelScope.launch(Dispatchers.IO) {
+      PhotoCastServerService.broadcastCommandMessage(
+        RemoteCommandMessage(
+          command = RemoteCommand.SET_MUSIC_ENABLED,
+          musicEnabled = enabled,
+        )
+      )
+    }
+  }
+
+  fun loadAlbumPreview(albumId: String): Bitmap? =
+    mediaProvider.loadAlbumPreviewBitmap(albumId)
+
+  fun loadItemPreview(itemId: Long, isVideo: Boolean): Bitmap? =
+    mediaProvider.loadItemPreviewBitmap(itemId, isVideo)
 
   fun startSearch() {
     _manualError.value = null
@@ -311,10 +401,14 @@ class PhonePairingViewModel(application: Application) : AndroidViewModel(applica
     heartbeatJob?.cancel()
     countdownJob?.cancel()
     mediaNotifyJob?.cancel()
+    mediaBroadcastJob?.cancel()
+    lastBroadcastedAlbumIds = emptySet()
     stopMediaServer()
     mediaProvider.clearMemoryCache()
     cacheManager.purgeAll()
     _musicTrack.value = MusicTrackInfo()
+    _playbackStatus.value = PlaybackStatusReport()
+    _isPlayingRemote.value = false
     _mediaServerStatus.value = MediaServerStatus.Idle
     _uiState.value = PhoneConnectionState.Idle
     _manualError.value = null
@@ -343,6 +437,15 @@ class PhonePairingViewModel(application: Application) : AndroidViewModel(applica
           pinnedTvFingerprint = session.tvCertFingerprint,
           sessionToken = session.sessionToken,
           mediaProvider = mediaProvider,
+          onPlaybackStatus = { report ->
+            _playbackStatus.value = report
+            _isPlayingRemote.value = report.isPlaying
+            _slideshowSpeedSeconds.value = report.intervalSeconds
+            runCatching { SlideshowTransition.valueOf(report.transitionName) }
+              .onSuccess { _slideshowTransition.value = it }
+            _musicVolume.value = report.musicVolume
+            _musicEnabled.value = report.musicEnabled
+          },
         )
         PhotoCastServerService.startWithServer(
           context = getApplication(),
@@ -361,7 +464,9 @@ class PhonePairingViewModel(application: Application) : AndroidViewModel(applica
         when (val res = pairingClient.notifyMediaReadyDetailed(session, port)) {
           is MediaReadyResult.Confirmed -> {
             _mediaServerStatus.value = MediaServerStatus.Running(res.port)
-            if (_selectedAlbumIds.value.isNotEmpty()) {
+            val currentSelection = _selectedAlbumIds.value
+            if (currentSelection.isNotEmpty() && currentSelection != lastBroadcastedAlbumIds) {
+              lastBroadcastedAlbumIds = currentSelection
               PhotoCastServerService.broadcastCommand(RemoteCommand.MEDIA_UPDATED)
             }
             return@launch
@@ -434,6 +539,7 @@ class PhonePairingViewModel(application: Application) : AndroidViewModel(applica
     countdownJob?.cancel()
     heartbeatJob?.cancel()
     mediaNotifyJob?.cancel()
+    mediaBroadcastJob?.cancel()
     discovery.stopDiscovery()
     PhotoCastServerService.attachStopCallback(null)
     if (_uiState.value !is PhoneConnectionState.Connected) {

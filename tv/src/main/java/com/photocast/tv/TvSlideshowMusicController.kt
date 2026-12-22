@@ -31,6 +31,7 @@ fun SlideshowMusicEffect(
   mediaClient: TvMediaClient,
   musicInfo: MusicTrackInfo,
   shouldPlay: Boolean,
+  volume: Float = 0.8f,
 ) {
   val context = LocalContext.current
   val audioPlayer = remember(mediaClient) {
@@ -47,6 +48,10 @@ fun SlideshowMusicEffect(
       .apply {
         repeatMode = Player.REPEAT_MODE_ONE
       }
+  }
+
+  LaunchedEffect(volume, audioPlayer) {
+    audioPlayer.volume = volume.coerceIn(0f, 1f)
   }
 
   DisposableEffect(audioPlayer) {

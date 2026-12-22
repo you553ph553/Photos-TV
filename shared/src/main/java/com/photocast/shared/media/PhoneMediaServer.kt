@@ -55,6 +55,7 @@ class PhoneMediaServer(
   private val mediaProvider: PhoneMediaProvider,
   private val allowLoopbackForTests: Boolean = false,
   private val preferredPort: Int = 0,
+  private val onPlaybackStatus: (PlaybackStatusReport) -> Unit = {},
 ) {
 
   private class WsClient(val output: OutputStream) {
@@ -137,7 +138,11 @@ class PhoneMediaServer(
   }
 
   fun broadcastCommand(command: RemoteCommand) {
-    val json = PairingProtocol.gson.toJson(RemoteCommandMessage(command))
+    broadcastCommandMessage(RemoteCommandMessage(command))
+  }
+
+  fun broadcastCommandMessage(message: RemoteCommandMessage) {
+    val json = PairingProtocol.gson.toJson(message)
     val dead = mutableListOf<WsClient>()
     for (client in wsClients) {
       if (!client.sendText(json)) {
@@ -223,6 +228,15 @@ class PhoneMediaServer(
             break
           }
 
+          if (method == "POST" && (path == "/api/status" || path == "/status")) {
+            val statusCode = handlePlaybackStatusPost(input, headers, output, keepAlive)
+            val elapsedMs = ((System.nanoTime() - reqStartNs) / 1_000_000L).coerceAtLeast(0L)
+            if (statusCode >= 400) {
+              PhotoCastLog.warn("Serveur HTTPS", "POST $path → $statusCode (${elapsedMs} ms)")
+            }
+            if (!keepAlive) break else continue
+          }
+
           if (method != "GET" && method != "HEAD") {
             PhotoCastLog.warn("Serveur HTTPS", "$method $path → 405")
             sendSimple(output, 405, "Method Not Allowed", "text/plain", "Méthode non supportée", close = !keepAlive)
@@ -278,6 +292,34 @@ class PhoneMediaServer(
     }
   }
 
+  private fun handlePlaybackStatusPost(
+    input: InputStream,
+    headers: Map<String, String>,
+    output: OutputStream,
+    keepAlive: Boolean,
+  ): Int {
+    val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+    if (contentLength <= 0 || contentLength > 16 * 1024) {
+      sendSimple(output, 400, "Bad Request", "text/plain", "Corps invalide", close = !keepAlive)
+      return 400
+    }
+    val bodyBytes = ByteArray(contentLength)
+    if (!readFully(input, bodyBytes)) {
+      sendSimple(output, 400, "Bad Request", "text/plain", "Corps incomplet", close = true)
+      return 400
+    }
+    val report = runCatching {
+      PairingProtocol.gson.fromJson(bodyBytes.toString(Charsets.UTF_8), PlaybackStatusReport::class.java)
+    }.getOrNull()
+    if (report == null) {
+      sendSimple(output, 400, "Bad Request", "text/plain", "JSON invalide", close = !keepAlive)
+      return 400
+    }
+    onPlaybackStatus(report)
+    sendSimple(output, 200, "OK", "application/json; charset=utf-8", "{\"ok\":true}", close = !keepAlive)
+    return 200
+  }
+
   private fun handleAlbumsList(
     output: OutputStream,
     headOnly: Boolean,
@@ -316,7 +358,13 @@ class PhoneMediaServer(
     }
     val w = (query["w"]?.toIntOrNull() ?: 360).coerceIn(64, 1024)
     val h = (query["h"]?.toIntOrNull() ?: 240).coerceIn(64, 1024)
-    val encoded = mediaProvider.loadThumbnail(id, w, h)
+    val encoded = try {
+      mediaProvider.loadThumbnail(id, w, h)
+    } catch (_: OutOfMemoryError) {
+      PhotoCastLog.warn("Serveur HTTPS", "Mémoire insuffisante pour miniature id=$id")
+      sendSimple(output, 503, "Service Unavailable", "text/plain", "Mémoire insuffisante", close = !keepAlive)
+      return 503
+    }
     if (encoded == null) {
       sendSimple(output, 404, "Not Found", "text/plain", "Miniature introuvable", close = !keepAlive)
       return 404
@@ -338,7 +386,13 @@ class PhoneMediaServer(
     }
     val maxW = (query["maxW"]?.toIntOrNull() ?: 1920).coerceIn(256, 3840)
     val maxH = (query["maxH"]?.toIntOrNull() ?: 1080).coerceIn(256, 3840)
-    val encoded = mediaProvider.loadPhoto(id, maxW, maxH)
+    val encoded = try {
+      mediaProvider.loadPhoto(id, maxW, maxH)
+    } catch (_: OutOfMemoryError) {
+      PhotoCastLog.warn("Serveur HTTPS", "Mémoire insuffisante pour photo id=$id")
+      sendSimple(output, 503, "Service Unavailable", "text/plain", "Mémoire insuffisante", close = !keepAlive)
+      return 503
+    }
     if (encoded == null) {
       sendSimple(output, 404, "Not Found", "text/plain", "Photo introuvable", close = !keepAlive)
       return 404

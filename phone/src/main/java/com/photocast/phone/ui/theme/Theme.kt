@@ -15,18 +15,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.photocast.phone.R
 
-private val SlateNight = Color(0xFF0F141E)
-private val SlateCard = Color(0xFF182030)
-private val SlateElevated = Color(0xFF212C42)
-private val SlateBorder = Color(0xFF2D3B56)
-private val WarmAmber = Color(0xFFF2B861)
-private val WarmAmberDark = Color(0xFF47300A)
-private val CastBlue = Color(0xFF5BA4CF)
-private val CastBlueContainer = Color(0xFF16354A)
-private val CoralAccent = Color(0xFFE07A5F)
-val EmeraldStatus = Color(0xFF56C596)
-private val InkLight = Color(0xFFF1F4F9)
-private val InkMuted = Color(0xFFA7B3C7)
+private val ObsidianBg = Color(0xFF070A10)
+private val ObsidianCard = Color(0xFF101724)
+private val ObsidianElevated = Color(0xFF1A2438)
+private val ObsidianBorder = Color(0xFF2B3A57)
+private val WarmAmber = Color(0xFFF5B951)
+private val WarmAmberDark = Color(0xFF3A2404)
+private val IceBlue = Color(0xFF67B7E8)
+private val IceBlueContainer = Color(0xFF132E42)
+private val CoralAccent = Color(0xFFF27676)
+val EmeraldStatus = Color(0xFF52D19A)
+private val InkLight = Color(0xFFF4F7FC)
+private val InkMuted = Color(0xFF9AA8BF)
 
 private val DisplayFont = FontFamily(Font(R.font.space_grotesk, FontWeight.Bold))
 private val BodyFont = FontFamily(Font(R.font.plus_jakarta_sans, FontWeight.Normal))
@@ -36,32 +36,33 @@ private val PhoneDarkColors = darkColorScheme(
   onPrimary = WarmAmberDark,
   primaryContainer = WarmAmberDark,
   onPrimaryContainer = WarmAmber,
-  secondary = CastBlue,
-  onSecondary = SlateNight,
-  secondaryContainer = CastBlueContainer,
-  onSecondaryContainer = CastBlue,
+  secondary = IceBlue,
+  onSecondary = ObsidianBg,
+  secondaryContainer = IceBlueContainer,
+  onSecondaryContainer = IceBlue,
   tertiary = CoralAccent,
-  onTertiary = SlateNight,
-  background = SlateNight,
+  onTertiary = ObsidianBg,
+  background = ObsidianBg,
   onBackground = InkLight,
-  surface = SlateCard,
+  surface = ObsidianCard,
   onSurface = InkLight,
-  surfaceVariant = SlateElevated,
+  surfaceVariant = ObsidianElevated,
   onSurfaceVariant = InkMuted,
-  outline = SlateBorder,
+  outline = ObsidianBorder,
 )
 
 private val PhoneTypography = Typography(
   displaySmall = TextStyle(
     fontFamily = DisplayFont,
     fontWeight = FontWeight.Bold,
-    fontSize = 30.sp,
-    lineHeight = 36.sp,
+    fontSize = 28.sp,
+    lineHeight = 34.sp,
+    letterSpacing = (-0.4).sp,
   ),
   titleMedium = TextStyle(
     fontFamily = DisplayFont,
     fontWeight = FontWeight.SemiBold,
-    fontSize = 16.sp,
+    fontSize = 17.sp,
     lineHeight = 22.sp,
   ),
   bodyMedium = TextStyle(
@@ -79,8 +80,8 @@ private val PhoneTypography = Typography(
 )
 
 private val PhoneShapes = Shapes(
-  small = RoundedCornerShape(10.dp),
-  medium = RoundedCornerShape(16.dp),
+  small = RoundedCornerShape(12.dp),
+  medium = RoundedCornerShape(18.dp),
   large = RoundedCornerShape(24.dp),
 )
 

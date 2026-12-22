@@ -1,21 +1,16 @@
 package com.photocast.phone
 
-import android.Manifest
-import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,30 +32,19 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.LinkOff
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -69,10 +53,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -80,7 +62,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -90,16 +71,16 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.photocast.phone.net.DiscoveredTv
 import com.photocast.phone.service.PhotoCastServerService
-import com.photocast.phone.ui.theme.EmeraldStatus
 import com.photocast.phone.ui.theme.PhotoCastPhoneTheme
 import com.photocast.shared.diag.LogEntry
 import com.photocast.shared.media.AlbumInfo
 import com.photocast.shared.media.MusicTrackInfo
+import com.photocast.shared.media.PlaybackStatusReport
 import com.photocast.shared.media.RemoteCommand
+import com.photocast.shared.media.SlideshowTransition
 
 class MainActivity : ComponentActivity() {
 
@@ -118,6 +99,11 @@ class MainActivity : ComponentActivity() {
         val isPlayingRemote by viewModel.isPlayingRemote.collectAsStateWithLifecycle()
         val mediaServerStatus by viewModel.mediaServerStatus.collectAsStateWithLifecycle()
         val musicTrack by viewModel.musicTrack.collectAsStateWithLifecycle()
+        val playbackStatus by viewModel.playbackStatus.collectAsStateWithLifecycle()
+        val slideshowSpeedSeconds by viewModel.slideshowSpeedSeconds.collectAsStateWithLifecycle()
+        val slideshowTransition by viewModel.slideshowTransition.collectAsStateWithLifecycle()
+        val musicVolume by viewModel.musicVolume.collectAsStateWithLifecycle()
+        val musicEnabled by viewModel.musicEnabled.collectAsStateWithLifecycle()
         val logEntries by viewModel.logEntries.collectAsStateWithLifecycle()
         var showJournal by rememberSaveable { mutableStateOf(false) }
 
@@ -135,9 +121,15 @@ class MainActivity : ComponentActivity() {
             isPlayingRemote = isPlayingRemote,
             mediaServerStatus = mediaServerStatus,
             musicTrack = musicTrack,
+            playbackStatus = playbackStatus,
+            slideshowSpeedSeconds = slideshowSpeedSeconds,
+            slideshowTransition = slideshowTransition,
+            musicVolume = musicVolume,
+            musicEnabled = musicEnabled,
             logEntries = logEntries,
             showJournal = showJournal,
             onToggleJournal = { showJournal = !showJournal },
+            onOpenJournal = { showJournal = true },
             onClearLogs = viewModel::clearLogs,
             onStartSearch = viewModel::startSearch,
             onStopSearch = viewModel::stopSearch,
@@ -147,10 +139,16 @@ class MainActivity : ComponentActivity() {
             onSubmitCode = viewModel::submitCode,
             onRequestNewCode = viewModel::requestNewCode,
             onCancelPairing = viewModel::cancelPairing,
+            loadAlbumPreview = viewModel::loadAlbumPreview,
+            loadItemPreview = viewModel::loadItemPreview,
             onRefreshAlbums = viewModel::refreshAlbums,
             onToggleAlbum = viewModel::toggleAlbum,
             onSelectMusic = viewModel::selectMusicTrack,
             onClearMusic = viewModel::clearMusicTrack,
+            onSetSpeed = viewModel::setSlideshowSpeed,
+            onSetTransition = viewModel::setSlideshowTransition,
+            onSetMusicVolume = viewModel::setMusicVolume,
+            onSetMusicEnabled = viewModel::setMusicEnabled,
             onRetryMediaHandshake = viewModel::retryMediaHandshake,
             onSendCommand = viewModel::sendRemoteCommand,
             onDisconnect = viewModel::disconnect,
@@ -181,9 +179,15 @@ private fun PhonePairingScreen(
   isPlayingRemote: Boolean,
   mediaServerStatus: MediaServerStatus,
   musicTrack: MusicTrackInfo,
+  playbackStatus: PlaybackStatusReport,
+  slideshowSpeedSeconds: Int,
+  slideshowTransition: SlideshowTransition,
+  musicVolume: Float,
+  musicEnabled: Boolean,
   logEntries: List<LogEntry>,
   showJournal: Boolean,
   onToggleJournal: () -> Unit,
+  onOpenJournal: () -> Unit,
   onClearLogs: () -> Unit,
   onStartSearch: () -> Unit,
   onStopSearch: () -> Unit,
@@ -193,10 +197,16 @@ private fun PhonePairingScreen(
   onSubmitCode: (String) -> Unit,
   onRequestNewCode: () -> Unit,
   onCancelPairing: () -> Unit,
+  loadAlbumPreview: (String) -> Bitmap?,
+  loadItemPreview: (Long, Boolean) -> Bitmap?,
   onRefreshAlbums: () -> Unit,
   onToggleAlbum: (String) -> Unit,
   onSelectMusic: (Uri) -> Unit,
   onClearMusic: () -> Unit,
+  onSetSpeed: (Int) -> Unit,
+  onSetTransition: (SlideshowTransition) -> Unit,
+  onSetMusicVolume: (Float) -> Unit,
+  onSetMusicEnabled: (Boolean) -> Unit,
   onRetryMediaHandshake: () -> Unit,
   onSendCommand: (RemoteCommand) -> Unit,
   onDisconnect: () -> Unit,
@@ -261,17 +271,29 @@ private fun PhonePairingScreen(
             )
           }
           is PhoneConnectionState.Connected -> {
-            ConnectedContent(
+            ConnectedDashboardContent(
               tvName = uiState.session.tvName,
               albums = albums,
               selectedAlbumIds = selectedAlbumIds,
               isPlayingRemote = isPlayingRemote,
               mediaServerStatus = mediaServerStatus,
               musicTrack = musicTrack,
+              playbackStatus = playbackStatus,
+              slideshowSpeedSeconds = slideshowSpeedSeconds,
+              slideshowTransition = slideshowTransition,
+              musicVolume = musicVolume,
+              musicEnabled = musicEnabled,
+              loadAlbumPreview = loadAlbumPreview,
+              loadItemPreview = loadItemPreview,
               onRefreshAlbums = onRefreshAlbums,
               onToggleAlbum = onToggleAlbum,
               onSelectMusic = onSelectMusic,
               onClearMusic = onClearMusic,
+              onSetSpeed = onSetSpeed,
+              onSetTransition = onSetTransition,
+              onSetMusicVolume = onSetMusicVolume,
+              onSetMusicEnabled = onSetMusicEnabled,
+              onOpenJournal = onOpenJournal,
               onRetryMediaHandshake = onRetryMediaHandshake,
               onSendCommand = onSendCommand,
               onDisconnect = onDisconnect,
@@ -320,7 +342,7 @@ private fun AppHeader(
         .testTag("header_journal_button"),
     ) {
       Icon(
-        imageVector = Icons.Rounded.ReceiptLong,
+        imageVector = Icons.AutoMirrored.Rounded.ReceiptLong,
         contentDescription = null,
         modifier = Modifier.size(18.dp),
       )
@@ -728,478 +750,3 @@ private fun CodeEntryContent(
   }
 }
 
-@Composable
-private fun ConnectedContent(
-  tvName: String,
-  albums: List<AlbumInfo>,
-  selectedAlbumIds: Set<String>,
-  isPlayingRemote: Boolean,
-  mediaServerStatus: MediaServerStatus,
-  musicTrack: MusicTrackInfo,
-  onRefreshAlbums: () -> Unit,
-  onToggleAlbum: (String) -> Unit,
-  onSelectMusic: (Uri) -> Unit,
-  onClearMusic: () -> Unit,
-  onRetryMediaHandshake: () -> Unit,
-  onSendCommand: (RemoteCommand) -> Unit,
-  onDisconnect: () -> Unit,
-) {
-  val context = LocalContext.current
-  val musicPickerLauncher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.OpenDocument(),
-  ) { uri ->
-    if (uri != null) {
-      onSelectMusic(uri)
-    }
-  }
-  val mediaPermissions = remember {
-    when {
-      Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
-        Manifest.permission.READ_MEDIA_IMAGES,
-        Manifest.permission.READ_MEDIA_VIDEO,
-        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
-        Manifest.permission.POST_NOTIFICATIONS,
-      )
-      Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
-        Manifest.permission.READ_MEDIA_IMAGES,
-        Manifest.permission.READ_MEDIA_VIDEO,
-        Manifest.permission.POST_NOTIFICATIONS,
-      )
-      else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-    }
-  }
-
-  var permVersion by remember { mutableStateOf(0) }
-  var autoPrompted by rememberSaveable(tvName) { mutableStateOf(false) }
-
-  val hasFullAccess = remember(permVersion) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) ==
-        PackageManager.PERMISSION_GRANTED
-    } else {
-      ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
-        PackageManager.PERMISSION_GRANTED
-    }
-  }
-  val hasPartialAccess = remember(permVersion) {
-    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-      !hasFullAccess &&
-      ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
-      PackageManager.PERMISSION_GRANTED
-  }
-
-  val launcher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.RequestMultiplePermissions(),
-  ) {
-    permVersion += 1
-    onRefreshAlbums()
-  }
-
-  // Demande automatiquement les permissions médias dès la connexion établie.
-  LaunchedEffect(hasFullAccess, hasPartialAccess) {
-    if (hasFullAccess || hasPartialAccess) {
-      onRefreshAlbums()
-    } else if (!autoPrompted) {
-      autoPrompted = true
-      launcher.launch(mediaPermissions)
-    }
-  }
-
-  // En-tête connecté compact + état du serveur local HTTPS
-  Card(
-    shape = MaterialTheme.shapes.medium,
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    border = BorderStroke(1.dp, EmeraldStatus.copy(alpha = 0.5f)),
-  ) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(16.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.CheckCircle,
-          contentDescription = null,
-          tint = EmeraldStatus,
-          modifier = Modifier.size(32.dp),
-        )
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = stringResource(id = R.string.state_connected_title),
-            style = MaterialTheme.typography.titleMedium,
-            color = EmeraldStatus,
-          )
-          Text(
-            text = stringResource(id = R.string.state_connected_subtitle, tvName),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-        OutlinedButton(
-          onClick = onDisconnect,
-          shape = RoundedCornerShape(10.dp),
-          modifier = Modifier
-            .height(48.dp)
-            .testTag("disconnect_button"),
-        ) {
-          Icon(imageVector = Icons.Rounded.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(modifier = Modifier.width(6.dp))
-          Text(text = stringResource(id = R.string.action_disconnect), style = MaterialTheme.typography.labelLarge)
-        }
-      }
-
-      when (mediaServerStatus) {
-        is MediaServerStatus.Idle -> Unit
-        is MediaServerStatus.Starting -> {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            CircularProgressIndicator(
-              strokeWidth = 2.dp,
-              modifier = Modifier.size(16.dp),
-              color = MaterialTheme.colorScheme.secondary,
-            )
-            Text(
-              text = stringResource(id = R.string.server_status_starting),
-              style = MaterialTheme.typography.bodyMedium,
-              color = MaterialTheme.colorScheme.secondary,
-            )
-          }
-        }
-        is MediaServerStatus.Running -> {
-          Text(
-            text = stringResource(id = R.string.server_status_running, mediaServerStatus.port),
-            style = MaterialTheme.typography.bodyMedium,
-            color = EmeraldStatus,
-          )
-        }
-        is MediaServerStatus.Error -> {
-          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.ErrorOutline,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.tertiary,
-                modifier = Modifier.size(18.dp),
-              )
-              Text(
-                text = stringResource(id = R.string.server_status_error, mediaServerStatus.message),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.tertiary,
-              )
-            }
-            OutlinedButton(
-              onClick = onRetryMediaHandshake,
-              shape = RoundedCornerShape(10.dp),
-              modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("retry_media_server_button"),
-            ) {
-              Icon(imageVector = Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(modifier = Modifier.width(6.dp))
-              Text(text = stringResource(id = R.string.action_retry), style = MaterialTheme.typography.labelLarge)
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // Télécommande WebSocket TLS temps réel
-  Card(
-    shape = MaterialTheme.shapes.medium,
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-  ) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(16.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      Text(
-        text = stringResource(id = R.string.section_remote),
-        style = MaterialTheme.typography.titleMedium,
-        color = MaterialTheme.colorScheme.onSurface,
-      )
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        IconButton(
-          onClick = { onSendCommand(RemoteCommand.PREV) },
-          modifier = Modifier.testTag("remote_prev_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.SkipPrevious,
-            contentDescription = stringResource(id = R.string.action_prev),
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(28.dp),
-          )
-        }
-        Button(
-          onClick = {
-            onSendCommand(if (isPlayingRemote) RemoteCommand.PAUSE else RemoteCommand.PLAY)
-          },
-          shape = CircleShape,
-          modifier = Modifier
-            .height(52.dp)
-            .testTag("remote_play_pause_button"),
-        ) {
-          Icon(
-            imageVector = if (isPlayingRemote) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-            contentDescription = stringResource(id = R.string.action_play_pause),
-            modifier = Modifier.size(26.dp),
-          )
-        }
-        IconButton(
-          onClick = { onSendCommand(RemoteCommand.NEXT) },
-          modifier = Modifier.testTag("remote_next_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.SkipNext,
-            contentDescription = stringResource(id = R.string.action_next),
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(28.dp),
-          )
-        }
-      }
-      OutlinedButton(
-        onClick = { onSendCommand(RemoteCommand.TOGGLE_METRICS) },
-        shape = RoundedCornerShape(10.dp),
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(48.dp)
-          .testTag("remote_toggle_metrics_button"),
-      ) {
-        Icon(imageVector = Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(text = stringResource(id = R.string.action_toggle_metrics), style = MaterialTheme.typography.labelLarge)
-      }
-    }
-  }
-
-  // Musique locale pour le diaporama TV (sélecteur système sans permission de stockage)
-  Card(
-    shape = MaterialTheme.shapes.medium,
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-  ) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(16.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.MusicNote,
-          contentDescription = null,
-          tint = MaterialTheme.colorScheme.primary,
-          modifier = Modifier.size(20.dp),
-        )
-        Text(
-          text = stringResource(id = R.string.section_music),
-          style = MaterialTheme.typography.titleMedium,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
-      }
-
-      if (musicTrack.available) {
-        Text(
-          text = musicTrack.displayName,
-          style = MaterialTheme.typography.bodyLarge,
-          color = EmeraldStatus,
-        )
-        Text(
-          text = stringResource(id = R.string.music_selected_hint),
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          OutlinedButton(
-            onClick = { musicPickerLauncher.launch(arrayOf("audio/*")) },
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier
-              .weight(1f)
-              .height(48.dp)
-              .testTag("change_music_button"),
-          ) {
-            Text(text = stringResource(id = R.string.action_change_music), style = MaterialTheme.typography.labelLarge)
-          }
-          OutlinedButton(
-            onClick = onClearMusic,
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier
-              .height(48.dp)
-              .testTag("remove_music_button"),
-          ) {
-            Icon(imageVector = Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(text = stringResource(id = R.string.action_remove_music), style = MaterialTheme.typography.labelLarge)
-          }
-        }
-      } else {
-        Text(
-          text = stringResource(id = R.string.music_none_selected),
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        OutlinedButton(
-          onClick = { musicPickerLauncher.launch(arrayOf("audio/*")) },
-          shape = RoundedCornerShape(10.dp),
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .testTag("pick_music_button"),
-        ) {
-          Icon(imageVector = Icons.Rounded.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
-          Spacer(modifier = Modifier.width(8.dp))
-          Text(text = stringResource(id = R.string.action_pick_music), style = MaterialTheme.typography.labelLarge)
-        }
-      }
-    }
-  }
-
-  // Choix des albums partagés (MediaStore + accès partiel Android 14+)
-  Card(
-    shape = MaterialTheme.shapes.medium,
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-  ) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(16.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.PhotoLibrary,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(20.dp),
-          )
-          Text(
-            text = stringResource(id = R.string.section_shared_albums),
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-        }
-        if (hasFullAccess || hasPartialAccess) {
-          IconButton(onClick = onRefreshAlbums) {
-            Icon(
-              imageVector = Icons.Rounded.Refresh,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.size(20.dp),
-            )
-          }
-        }
-      }
-
-      if (!hasFullAccess && !hasPartialAccess) {
-        Text(
-          text = stringResource(id = R.string.media_permission_denied_hint),
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.tertiary,
-        )
-        Button(
-          onClick = { launcher.launch(mediaPermissions) },
-          shape = RoundedCornerShape(12.dp),
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .testTag("grant_media_button"),
-        ) {
-          Text(text = stringResource(id = R.string.action_grant_media), style = MaterialTheme.typography.labelLarge)
-        }
-      } else {
-        if (hasPartialAccess) {
-          Text(
-            text = stringResource(id = R.string.media_partial_hint),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.secondary,
-          )
-          OutlinedButton(
-            onClick = { launcher.launch(mediaPermissions) },
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-          ) {
-            Text(text = stringResource(id = R.string.action_add_more_media), style = MaterialTheme.typography.labelLarge)
-          }
-        }
-
-        if (albums.isEmpty()) {
-          Text(
-            text = stringResource(id = R.string.albums_empty_hint),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        } else {
-          if (selectedAlbumIds.isEmpty()) {
-            Text(
-              text = stringResource(id = R.string.albums_select_prompt),
-              style = MaterialTheme.typography.bodyMedium,
-              color = MaterialTheme.colorScheme.secondary,
-            )
-          }
-          albums.forEach { album ->
-            val checked = selectedAlbumIds.contains(album.id)
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .clickable { onToggleAlbum(album.id) }
-                .padding(horizontal = 4.dp, vertical = 4.dp)
-                .testTag("album_row_${album.id}"),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Checkbox(
-                checked = checked,
-                onCheckedChange = { onToggleAlbum(album.id) },
-              )
-              Column(modifier = Modifier.weight(1f)) {
-                Text(
-                  text = album.name,
-                  style = MaterialTheme.typography.bodyMedium,
-                  color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                  text = stringResource(id = R.string.album_item_count, album.count),
-                  style = MaterialTheme.typography.labelLarge,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-}

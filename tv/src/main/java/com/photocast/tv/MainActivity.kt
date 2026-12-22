@@ -159,7 +159,12 @@ class MainActivity : ComponentActivity() {
         }
 
         DisposableEffect(activeMediaClient) {
+          val app = application as PhotoCastTvApp
+          app.setMemoryTrimHandler {
+            activeMediaClient?.clearCaches()
+          }
           onDispose {
+            app.setMemoryTrimHandler(null)
             activeMediaClient?.close()
           }
         }
@@ -173,7 +178,10 @@ class MainActivity : ComponentActivity() {
           showJournal = showJournal,
           onOpenJournal = { showJournal = true },
           onCloseJournal = { showJournal = false },
-          onClearLogs = { PhotoCastLog.clear() },
+          onClearLogs = {
+            PhotoCastLog.clear()
+            TvCrashReporter.clearPersistedCrashes(this@MainActivity)
+          },
           onFullscreenChanged = { active ->
             isImmersiveViewerActive = active
             applyImmersiveSystemBars(active)

@@ -32,6 +32,7 @@ data class AlbumInfo(
   val id: String,
   val name: String,
   val count: Int,
+  val coverItemId: Long = 0L,
 )
 
 data class MusicTrackInfo(
@@ -40,6 +41,21 @@ data class MusicTrackInfo(
   val mimeType: String = "",
   val sizeBytes: Long = 0L,
   val version: Long = 0L,
+)
+
+data class PlaybackStatusReport(
+  val mediaId: Long = 0L,
+  val displayName: String = "",
+  val albumName: String = "",
+  val isVideo: Boolean = false,
+  val isPlaying: Boolean = false,
+  val isSlideshow: Boolean = false,
+  val index: Int = 0,
+  val totalCount: Int = 0,
+  val intervalSeconds: Int = 5,
+  val transitionName: String = "FADE",
+  val musicVolume: Float = 0.8f,
+  val musicEnabled: Boolean = true,
 )
 
 enum class SlideshowOrder {
@@ -62,6 +78,10 @@ enum class RemoteCommand {
   NEXT,
   MEDIA_UPDATED,
   MUSIC_UPDATED,
+  SET_SPEED,
+  SET_TRANSITION,
+  SET_MUSIC_VOLUME,
+  SET_MUSIC_ENABLED,
   TOGGLE_METRICS,
   DISCONNECT,
 }
@@ -69,6 +89,10 @@ enum class RemoteCommand {
 data class RemoteCommandMessage(
   val command: RemoteCommand,
   val timestampMillis: Long = System.currentTimeMillis(),
+  val intervalSeconds: Int? = null,
+  val transitionName: String? = null,
+  val musicVolume: Float? = null,
+  val musicEnabled: Boolean? = null,
 )
 
 data class LoadMetrics(

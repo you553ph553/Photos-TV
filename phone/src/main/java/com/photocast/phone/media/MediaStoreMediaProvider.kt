@@ -17,6 +17,7 @@ import com.photocast.shared.media.EncodedMedia
 import com.photocast.shared.media.MediaItem
 import com.photocast.shared.media.MediaMemoryCache
 import android.provider.OpenableColumns
+import com.photocast.shared.media.ImageSamplingMath
 import com.photocast.shared.media.MediaPage
 import com.photocast.shared.media.MediaType
 import com.photocast.shared.media.MusicTrackInfo
@@ -145,38 +146,95 @@ class MediaStoreMediaProvider(
     )
   }
 
+  private val albumCoverMap = ConcurrentHashMap<String, Pair<Long, MediaType>>()
+
   fun clearMemoryCache() {
     thumbCache.clear()
     itemIndex.clear()
+    albumCoverMap.clear()
     selectedMusicUri = null
     selectedMusicInfo = MusicTrackInfo()
   }
 
+  fun loadAlbumPreviewBitmap(albumId: String, sizePx: Int = 180): Bitmap? {
+    val cover = albumCoverMap[albumId] ?: return null
+    return loadPreviewBitmap(cover.first, cover.second == MediaType.VIDEO, sizePx)
+  }
+
+  fun loadItemPreviewBitmap(itemId: Long, isVideo: Boolean, sizePx: Int = 520): Bitmap? {
+    if (itemId <= 0L) return null
+    return loadPreviewBitmap(itemId, isVideo, sizePx)
+  }
+
+  private fun loadPreviewBitmap(itemId: Long, isVideo: Boolean, sizePx: Int): Bitmap? {
+    val uri = if (isVideo) {
+      ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, itemId)
+    } else {
+      ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, itemId)
+    }
+    return runCatching {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        resolver.loadThumbnail(uri, Size(sizePx, sizePx), null)
+      } else {
+        decodeSampledBitmap(uri, sizePx, sizePx)
+      }
+    }.getOrNull()
+  }
+
   override fun listAlbums(): List<AlbumInfo> {
-    val counts = LinkedHashMap<String, Pair<String, Int>>()
-    queryMediaAlbums(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, counts)
-    queryMediaAlbums(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, counts)
+    data class AlbumAcc(val name: String, val count: Int, val coverId: Long, val coverType: MediaType)
+    val counts = LinkedHashMap<String, AlbumAcc>()
+    val imgCounts = LinkedHashMap<String, Triple<String, Int, Long>>()
+    queryMediaAlbums(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, imgCounts)
+    imgCounts.forEach { (id, triple) ->
+      counts[id] = AlbumAcc(triple.first, triple.second, triple.third, MediaType.PHOTO)
+    }
+    val vidCounts = LinkedHashMap<String, Triple<String, Int, Long>>()
+    queryMediaAlbums(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, vidCounts)
+    vidCounts.forEach { (id, triple) ->
+      val prev = counts[id]
+      if (prev != null) {
+        counts[id] = prev.copy(count = prev.count + triple.second)
+      } else {
+        counts[id] = AlbumAcc(triple.first, triple.second, triple.third, MediaType.VIDEO)
+      }
+    }
+    val newCovers = HashMap<String, Pair<Long, MediaType>>()
     val albums = counts.entries
-      .map { (id, nameCount) -> AlbumInfo(id = id, name = nameCount.first, count = nameCount.second) }
+      .map { (id, acc) ->
+        if (acc.coverId > 0L) newCovers[id] = acc.coverId to acc.coverType
+        AlbumInfo(id = id, name = acc.name, count = acc.count, coverItemId = acc.coverId)
+      }
       .sortedByDescending { it.count }
+    albumCoverMap.putAll(newCovers)
+    if (newCovers.isNotEmpty()) {
+      albumCoverMap.keys.retainAll(newCovers.keys)
+    }
     PhotoCastLog.info("MediaStore", "${albums.size} album(s) détecté(s).")
     return albums
   }
 
-  private fun queryMediaAlbums(uri: Uri, target: MutableMap<String, Pair<String, Int>>) {
+  private fun queryMediaAlbums(uri: Uri, target: MutableMap<String, Triple<String, Int, Long>>) {
     val projection = arrayOf(
+      MediaStore.MediaColumns._ID,
       MediaStore.MediaColumns.BUCKET_ID,
       MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
     )
     runCatching {
-      resolver.query(uri, projection, null, null, null)?.use { cursor ->
+      resolver.query(uri, projection, null, null, "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { cursor ->
+        val itemIdCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
         val idCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_ID)
         val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
         while (cursor.moveToNext()) {
           val id = if (idCol >= 0) cursor.getString(idCol) ?: "default" else "default"
           val name = if (nameCol >= 0) cursor.getString(nameCol) ?: "Sans nom" else "Sans nom"
+          val itemId = if (itemIdCol >= 0) cursor.getLong(itemIdCol) else 0L
           val prev = target[id]
-          target[id] = name to ((prev?.second ?: 0) + 1)
+          if (prev == null) {
+            target[id] = Triple(name, 1, itemId)
+          } else {
+            target[id] = Triple(prev.first, prev.second + 1, if (prev.third > 0L) prev.third else itemId)
+          }
         }
       }
     }.onFailure { err ->
@@ -194,8 +252,12 @@ class MediaStoreMediaProvider(
     allItems.addAll(queryImages(allowed))
     allItems.addAll(queryVideos(allowed))
     allItems.sortByDescending { it.dateTakenMillis }
-    itemIndex.clear()
-    allItems.forEach { itemIndex[it.id] = it }
+    val newIds = HashSet<Long>(allItems.size)
+    allItems.forEach {
+      newIds.add(it.id)
+      itemIndex[it.id] = it
+    }
+    itemIndex.keys.retainAll(newIds)
 
     val total = allItems.size
     val safeOffset = offset.coerceIn(0, total)
@@ -249,36 +311,43 @@ class MediaStoreMediaProvider(
     val cappedH = maxHeight.coerceIn(256, PhotoCastConstants.MAX_PHOTO_DIMENSION_PX)
     val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
 
-    // Décodage natif ImageDecoder sur API 28+ (convertit automatiquement HEIC/HEIF et applique l'orientation EXIF)
-    val bitmap = runCatching {
+    // Décodage natif ImageDecoder sur API 28+ (convertit HEIC/HEIF, applique EXIF, échantillonne avant allocation)
+    val bitmap = try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
         val source = ImageDecoder.createSource(resolver, uri)
         ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
           decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-          val srcW = info.size.width.coerceAtLeast(1)
-          val srcH = info.size.height.coerceAtLeast(1)
-          val scale = minOf(1.0, cappedW.toDouble() / srcW, cappedH.toDouble() / srcH)
-          if (scale < 1.0) {
-            val outW = (srcW * scale).roundToInt().coerceAtLeast(1)
-            val outH = (srcH * scale).roundToInt().coerceAtLeast(1)
-            decoder.setTargetSize(outW, outH)
-          }
+          decoder.isMutableRequired = false
+          val target = ImageSamplingMath.computeScaledDimensions(
+            srcWidth = info.size.width.coerceAtLeast(1),
+            srcHeight = info.size.height.coerceAtLeast(1),
+            maxWidth = cappedW,
+            maxHeight = cappedH,
+          )
+          decoder.setTargetSize(target.width, target.height)
         }
       } else {
         decodeSampledBitmap(uri, cappedW, cappedH)
       }
-    }.onFailure { err ->
+    } catch (oom: OutOfMemoryError) {
+      PhotoCastLog.warn("MediaStore", "Mémoire insuffisante photo id=$id, nouvelle tentative réduite.")
+      decodeSampledBitmap(uri, (cappedW / 2).coerceAtLeast(480), (cappedH / 2).coerceAtLeast(270))
+    } catch (err: Throwable) {
       PhotoCastLog.warn("MediaStore", "Décodage photo id=$id échoué : ${err.message ?: err.javaClass.simpleName}")
-    }.getOrNull() ?: return null
+      null
+    } ?: return null
 
     return try {
-      val bytes = compressJpeg(bitmap, quality = 86)
+      val bytes = compressJpeg(bitmap, quality = 84)
       EncodedMedia(
         bytes = bytes,
         contentType = "image/jpeg",
         width = bitmap.width,
         height = bitmap.height,
       )
+    } catch (_: OutOfMemoryError) {
+      PhotoCastLog.warn("MediaStore", "Compression JPEG OOM photo id=$id")
+      null
     } finally {
       bitmap.recycle()
     }
@@ -606,29 +675,36 @@ class MediaStoreMediaProvider(
 
   private fun decodeSampledBitmap(uri: Uri, reqW: Int, reqH: Int): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    runCatching {
+      resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    }
     val rawW = bounds.outWidth
     val rawH = bounds.outHeight
     if (rawW <= 0 || rawH <= 0) return null
 
-    var sample = 1
-    while (max(rawW / sample, rawH / sample) > max(reqW, reqH) * 2) {
-      sample *= 2
+    var sample = ImageSamplingMath.computeInSampleSize(rawW, rawH, reqW, reqH)
+    var decoded: Bitmap? = null
+    repeat(3) {
+      val opts = BitmapFactory.Options().apply {
+        inSampleSize = sample
+        inPreferredConfig = Bitmap.Config.RGB_565
+      }
+      decoded = try {
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+      } catch (_: OutOfMemoryError) {
+        sample *= 2
+        null
+      }
+      if (decoded != null) return@repeat
     }
-    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-    val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
-    val scale = minOf(1.0, reqW.toDouble() / decoded.width, reqH.toDouble() / decoded.height)
-    return if (scale < 1.0) {
-      val out = Bitmap.createScaledBitmap(
-        decoded,
-        (decoded.width * scale).roundToInt().coerceAtLeast(1),
-        (decoded.height * scale).roundToInt().coerceAtLeast(1),
-        true,
-      )
-      if (out !== decoded) decoded.recycle()
+    val source = decoded ?: return null
+    val target = ImageSamplingMath.computeScaledDimensions(source.width, source.height, reqW, reqH)
+    return if (target.width < source.width || target.height < source.height) {
+      val out = Bitmap.createScaledBitmap(source, target.width, target.height, true)
+      if (out !== source) source.recycle()
       out
     } else {
-      decoded
+      source
     }
   }
 

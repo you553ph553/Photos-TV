@@ -18,6 +18,7 @@ import com.photocast.phone.R
 import com.photocast.shared.diag.PhotoCastLog
 import com.photocast.shared.media.PhoneMediaServer
 import com.photocast.shared.media.RemoteCommand
+import com.photocast.shared.media.RemoteCommandMessage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -168,6 +169,10 @@ class PhotoCastServerService : Service() {
 
     fun broadcastCommand(command: RemoteCommand) {
       activeServer?.broadcastCommand(command)
+    }
+
+    fun broadcastCommandMessage(message: RemoteCommandMessage) {
+      activeServer?.broadcastCommandMessage(message)
     }
 
     fun currentPort(): Int = activeServer?.listeningPort ?: -1

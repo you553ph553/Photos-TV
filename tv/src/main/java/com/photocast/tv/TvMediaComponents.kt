@@ -1,7 +1,6 @@
 package com.photocast.tv
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
@@ -90,8 +89,10 @@ import com.photocast.shared.media.TvMediaClient
 import com.photocast.tv.ui.theme.TvFavoriteRose
 import com.photocast.tv.ui.theme.TvGlassRail
 import com.photocast.tv.ui.theme.TvGlassSurface
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -255,38 +256,50 @@ fun TvHeroBackdrop(
   var backdropBitmap by remember { mutableStateOf<Bitmap?>(null) }
   var loadedItemId by remember { mutableStateOf<Long?>(null) }
 
+  DisposableEffect(Unit) {
+    onDispose {
+      backdropBitmap = null
+      loadedItemId = null
+    }
+  }
+
   LaunchedEffect(item?.id, mediaClient) {
     val target = item ?: return@LaunchedEffect
     if (target.id == loadedItemId && backdropBitmap != null) return@LaunchedEffect
 
-    // 1) Miniature instantanée pour une transition réactive au D-pad
-    val thumbBytes = runCatching {
-      mediaClient.fetchThumbnail(target, targetWidth = 480, targetHeight = 270).bytes
-    }.getOrNull()
-    if (thumbBytes != null) {
-      val decodedThumb = withContext(Dispatchers.Default) {
-        BitmapFactory.decodeByteArray(thumbBytes, 0, thumbBytes.size)
+    try {
+      // 1) Miniature échantillonnée instantanée pour une transition fluide au D-pad (Dispatchers.IO)
+      val decodedThumb = withContext(Dispatchers.IO) {
+        val thumbBytes = runCatching {
+          mediaClient.fetchThumbnail(target, targetWidth = 480, targetHeight = 270).bytes
+        }.getOrNull() ?: return@withContext null
+        ensureActive()
+        TvBitmapDecoder.decodeSampled(thumbBytes, maxWidth = 480, maxHeight = 270)
       }
       if (decodedThumb != null) {
         backdropBitmap = decodedThumb
         loadedItemId = target.id
       }
-    }
 
-    // 2) Amélioration douce en résolution HD pour les photos (cache RAM partagé)
-    if (target.type == MediaType.PHOTO) {
-      val fullBytes = runCatching {
-        mediaClient.fetchPhoto(target, maxWidth = 1280, maxHeight = 720, isPrefetch = true).bytes
-      }.getOrNull()
-      if (fullBytes != null) {
-        val decodedFull = withContext(Dispatchers.Default) {
-          BitmapFactory.decodeByteArray(fullBytes, 0, fullBytes.size)
+      // 2) Amélioration douce en résolution 1280×720 max pour les photos (cache RAM partagé)
+      if (target.type == MediaType.PHOTO) {
+        ensureActive()
+        val decodedFull = withContext(Dispatchers.IO) {
+          val fullBytes = runCatching {
+            mediaClient.fetchPhoto(target, maxWidth = 1280, maxHeight = 720, isPrefetch = true).bytes
+          }.getOrNull() ?: return@withContext null
+          ensureActive()
+          TvBitmapDecoder.decodeSampled(fullBytes, maxWidth = 1280, maxHeight = 720)
         }
         if (decodedFull != null && item.id == target.id) {
           backdropBitmap = decodedFull
           loadedItemId = target.id
         }
       }
+    } catch (cancel: CancellationException) {
+      throw cancel
+    } catch (_: Throwable) {
+      // Fond non bloquant
     }
   }
 
@@ -388,26 +401,27 @@ fun TvFocusMediaCard(
   val haloColor = if (isFocused) primaryColor else MaterialTheme.colorScheme.secondary
 
   DisposableEffect(item.id, mediaClient) {
-    val job: Job = scope.launch {
+    val job: Job = scope.launch(Dispatchers.IO) {
       hasError = false
-      runCatching {
-        mediaClient.fetchThumbnail(item, targetWidth = thumbWidth, targetHeight = thumbHeight).bytes
-      }.onSuccess { bytes ->
-        val decoded = withContext(Dispatchers.Default) {
-          BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        }
+      try {
+        val bytes = mediaClient.fetchThumbnail(item, targetWidth = thumbWidth, targetHeight = thumbHeight).bytes
+        ensureActive()
+        val decoded = TvBitmapDecoder.decodeSampled(bytes, maxWidth = thumbWidth, maxHeight = thumbHeight)
         if (decoded != null) {
-          bitmap = decoded
+          withContext(Dispatchers.Main) { bitmap = decoded }
         } else {
-          hasError = true
+          withContext(Dispatchers.Main) { hasError = true }
         }
-      }.onFailure {
-        hasError = true
+      } catch (cancel: CancellationException) {
+        throw cancel
+      } catch (_: Throwable) {
+        withContext(Dispatchers.Main) { hasError = true }
       }
     }
     onDispose {
       job.cancel()
       mediaClient.cancelByTagPrefix("thumb_${item.id}")
+      bitmap = null
     }
   }
 
@@ -600,19 +614,24 @@ fun TvFocusGroupCard(
   val primaryColor = MaterialTheme.colorScheme.primary
 
   DisposableEffect(group.coverItem.id, mediaClient) {
-    val job: Job = scope.launch {
-      runCatching {
-        mediaClient.fetchThumbnail(group.coverItem, targetWidth = 420, targetHeight = 260).bytes
-      }.onSuccess { bytes ->
-        val decoded = withContext(Dispatchers.Default) {
-          BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    val job: Job = scope.launch(Dispatchers.IO) {
+      try {
+        val bytes = mediaClient.fetchThumbnail(group.coverItem, targetWidth = 420, targetHeight = 260).bytes
+        ensureActive()
+        val decoded = TvBitmapDecoder.decodeSampled(bytes, maxWidth = 420, maxHeight = 260)
+        if (decoded != null) {
+          withContext(Dispatchers.Main) { bitmap = decoded }
         }
-        if (decoded != null) bitmap = decoded
+      } catch (cancel: CancellationException) {
+        throw cancel
+      } catch (_: Throwable) {
+        // Vignette groupe non bloquante
       }
     }
     onDispose {
       job.cancel()
       mediaClient.cancelByTagPrefix("thumb_${group.coverItem.id}")
+      bitmap = null
     }
   }
 

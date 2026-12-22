@@ -1,7 +1,6 @@
 package com.photocast.tv
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -43,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -80,11 +80,14 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.SurfaceDefaults
 import androidx.tv.material3.Text
 import com.photocast.shared.PhotoCastConstants
+import com.photocast.shared.diag.PhotoCastLog
+import com.photocast.shared.media.ImageSamplingMath
 import com.photocast.shared.media.LoadMetrics
 import com.photocast.shared.media.MediaItem
 import com.photocast.shared.media.MediaType
 import com.photocast.shared.media.MusicTrackInfo
 import com.photocast.shared.media.PhotoPrefetcher
+import com.photocast.shared.media.PlaybackStatusReport
 import com.photocast.shared.media.RemoteCommand
 import com.photocast.shared.media.SlideshowTransition
 import com.photocast.shared.media.TvMediaClient
@@ -94,8 +97,10 @@ import com.photocast.tv.ui.theme.TvGlassSurface
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -110,8 +115,14 @@ fun TvConnectedMediaScreen(
 ) {
   val context = LocalContext.current
   val displayMetrics = context.resources.displayMetrics
-  val tvWidth = displayMetrics.widthPixels.coerceIn(640, PhotoCastConstants.MAX_PHOTO_DIMENSION_PX)
-  val tvHeight = displayMetrics.heightPixels.coerceIn(360, PhotoCastConstants.MAX_PHOTO_DIMENSION_PX)
+  val targetDisplay = remember(displayMetrics.widthPixels, displayMetrics.heightPixels) {
+    ImageSamplingMath.resolveTargetDisplaySize(displayMetrics.widthPixels, displayMetrics.heightPixels)
+  }
+  val tvWidth = targetDisplay.width
+  val tvHeight = targetDisplay.height
+
+  val positionStore = remember(context) { TvPlaybackPositionStore(context) }
+  var hasRestoredPosition by remember(mediaClient) { mutableStateOf(false) }
 
   val scope = rememberCoroutineScope()
   val prefetcher = remember(mediaClient) { PhotoPrefetcher(mediaClient, scope) }
@@ -128,8 +139,9 @@ fun TvConnectedMediaScreen(
   var activeGroup by remember(mediaClient) { mutableStateOf<MediaGroup?>(null) }
   var focusedHeroItem by remember(mediaClient) { mutableStateOf<MediaItem?>(null) }
 
-  // Configuration du diaporama (PARTIE 3)
+  // Configuration du diaporama (PARTIE 3 & 4)
   var slideshowConfig by remember(mediaClient) { mutableStateOf(TvSlideshowConfig()) }
+  var musicVolume by remember(mediaClient) { mutableFloatStateOf(0.8f) }
 
   // Favoris en mémoire pour la session (effacés automatiquement à la déconnexion)
   var sessionFavoriteIds by remember(mediaClient) { mutableStateOf<Set<Long>>(emptySet()) }
@@ -174,6 +186,7 @@ fun TvConnectedMediaScreen(
       mediaClient = mediaClient,
       musicInfo = musicInfo,
       shouldPlay = shouldPlaySlideshowMusic,
+      volume = musicVolume,
     )
   }
 
@@ -227,11 +240,11 @@ fun TvConnectedMediaScreen(
     slideshowPlaying = false
   }
 
-  // Commandes temps réel via WebSocket TLS
+  // Commandes temps réel via WebSocket TLS (télécommande complète PARTIE 4)
   DisposableEffect(mediaClient) {
-    mediaClient.connectCommandsWebSocket { cmd ->
+    mediaClient.connectCommandsWebSocketMessages { msg ->
       scope.launch(Dispatchers.Main) {
-        when (cmd) {
+        when (msg.command) {
           RemoteCommand.NEXT -> {
             if (isFullscreen && viewerItems.isNotEmpty()) {
               viewerIndex = (viewerIndex + 1) % viewerItems.size
@@ -266,6 +279,31 @@ fun TvConnectedMediaScreen(
             remoteSignalCounter += 1
             remotePlaybackSignal = remoteSignalCounter to RemotePlaybackAction.PAUSE
           }
+          RemoteCommand.SET_SPEED -> {
+            val sec = msg.intervalSeconds?.coerceIn(3, 30)
+            if (sec != null) {
+              slideshowConfig = slideshowConfig.copy(intervalSeconds = sec)
+            }
+          }
+          RemoteCommand.SET_TRANSITION -> {
+            val name = msg.transitionName
+            val parsed = SlideshowTransition.entries.firstOrNull { it.name == name }
+            if (parsed != null) {
+              slideshowConfig = slideshowConfig.copy(transition = parsed)
+            }
+          }
+          RemoteCommand.SET_MUSIC_VOLUME -> {
+            val vol = msg.musicVolume
+            if (vol != null) {
+              musicVolume = vol.coerceIn(0f, 1f)
+            }
+          }
+          RemoteCommand.SET_MUSIC_ENABLED -> {
+            val enabled = msg.musicEnabled
+            if (enabled != null) {
+              slideshowConfig = slideshowConfig.copy(musicEnabled = enabled)
+            }
+          }
         }
       }
     }
@@ -274,32 +312,114 @@ fun TvConnectedMediaScreen(
     }
   }
 
+  // Remontée d'état en direct vers la télécommande téléphone
+  LaunchedEffect(
+    mediaClient,
+    activeFullscreenItem?.id,
+    viewerIndex,
+    viewerItems.size,
+    isSlideshowActive,
+    slideshowPlaying,
+    slideshowConfig.intervalSeconds,
+    slideshowConfig.transition,
+    slideshowConfig.musicEnabled,
+    musicVolume,
+  ) {
+    val active = activeFullscreenItem
+    val report = if (active != null) {
+      PlaybackStatusReport(
+        mediaId = active.id,
+        displayName = active.displayName,
+        albumName = active.albumName,
+        isVideo = active.type == MediaType.VIDEO,
+        isPlaying = if (isSlideshowActive) slideshowPlaying else active.type == MediaType.VIDEO,
+        isSlideshow = isSlideshowActive,
+        index = viewerIndex.coerceAtLeast(0),
+        totalCount = viewerItems.size,
+        intervalSeconds = slideshowConfig.intervalSeconds,
+        transitionName = slideshowConfig.transition.name,
+        musicVolume = musicVolume,
+        musicEnabled = slideshowConfig.musicEnabled,
+      )
+    } else {
+      PlaybackStatusReport(
+        mediaId = 0L,
+        isPlaying = false,
+        isSlideshow = false,
+        intervalSeconds = slideshowConfig.intervalSeconds,
+        transitionName = slideshowConfig.transition.name,
+        musicVolume = musicVolume,
+        musicEnabled = slideshowConfig.musicEnabled,
+      )
+    }
+    withContext(Dispatchers.IO) {
+      mediaClient.reportPlaybackStatus(report)
+    }
+  }
+
   LaunchedEffect(mediaClient, musicRefreshTrigger) {
     runCatching { mediaClient.fetchMusicInfo() }
       .onSuccess { info -> musicInfo = info }
   }
 
+  LaunchedEffect(activeSection, activeGroup?.key, lastViewedItemId, hasRestoredPosition) {
+    if (hasRestoredPosition) {
+      positionStore.save(
+        section = activeSection,
+        albumKey = if (activeGroup?.kind == GroupFilterKind.ALBUM) activeGroup?.key else null,
+        lastMediaId = lastViewedItemId,
+      )
+    }
+  }
+
   LaunchedEffect(mediaClient, refreshTrigger) {
+    if (refreshTrigger > 0) {
+      // Regroupe les notifications MEDIA_UPDATED rapprochées pour éviter toute rafale /api/media
+      delay(300L)
+    }
     isLoadingList = true
     listError = null
-    runCatching {
-      mediaClient.fetchMediaPage(offset = 0, limit = 160)
-    }.onSuccess { page ->
-      items = page.items
-      if (focusedHeroItem == null || page.items.none { it.id == focusedHeroItem?.id }) {
-        focusedHeroItem = page.items.firstOrNull { it.type == MediaType.PHOTO } ?: page.items.firstOrNull()
+    try {
+      val page = withContext(Dispatchers.IO) {
+        mediaClient.fetchMediaPage(offset = 0, limit = 160)
       }
-      if (activeGroup != null) {
-        val current = activeGroup!!
-        activeGroup = when (current.kind) {
-          GroupFilterKind.ALBUM -> groupMediaByAlbum(page.items).firstOrNull { it.key == current.key }
-          GroupFilterKind.DATE -> groupMediaByDate(
-            page.items,
-            todayLabel = context.getString(R.string.tv_group_today),
-            thisWeekLabel = context.getString(R.string.tv_group_this_week),
-            unknownDateLabel = context.getString(R.string.tv_group_unknown_date),
-          ).firstOrNull { it.key == current.key }
-          GroupFilterKind.LOCATION -> groupMediaByLocation(page.items).firstOrNull { it.key == current.key }
+      items = page.items
+
+      if (!hasRestoredPosition && page.items.isNotEmpty()) {
+        hasRestoredPosition = true
+        val saved = positionStore.load()
+        val restoredSection = TvNavSection.entries.firstOrNull { it.name == saved.sectionName } ?: TvNavSection.HOME
+        activeSection = restoredSection
+        if (!saved.albumKey.isNullOrBlank()) {
+          activeGroup = groupMediaByAlbum(page.items).firstOrNull { it.key == saved.albumKey }
+        }
+        val restoredItem = if (saved.lastMediaId > 0L) {
+          page.items.firstOrNull { it.id == saved.lastMediaId }
+        } else {
+          null
+        }
+        if (restoredItem != null) {
+          lastViewedItemId = restoredItem.id
+          focusedHeroItem = restoredItem
+        } else if (focusedHeroItem == null || page.items.none { it.id == focusedHeroItem?.id }) {
+          focusedHeroItem = page.items.firstOrNull { it.type == MediaType.PHOTO } ?: page.items.firstOrNull()
+        }
+      } else {
+        if (focusedHeroItem == null || page.items.none { it.id == focusedHeroItem?.id }) {
+          focusedHeroItem = page.items.firstOrNull { it.type == MediaType.PHOTO } ?: page.items.firstOrNull()
+        }
+        if (activeGroup != null) {
+          val current = activeGroup!!
+          activeGroup = when (current.kind) {
+            GroupFilterKind.ALBUM -> groupMediaByAlbum(page.items).firstOrNull { it.key == current.key }
+            GroupFilterKind.DATE -> groupMediaByDate(
+              page.items,
+              todayLabel = context.getString(R.string.tv_group_today),
+              thisWeekLabel = context.getString(R.string.tv_group_this_week),
+              unknownDateLabel = context.getString(R.string.tv_group_unknown_date),
+            ).firstOrNull { it.key == current.key }
+            GroupFilterKind.LOCATION -> groupMediaByLocation(page.items).firstOrNull { it.key == current.key }
+          }
         }
       }
       if (viewerIndex !in viewerItems.indices) {
@@ -307,8 +427,11 @@ fun TvConnectedMediaScreen(
         isSlideshowActive = false
         slideshowPlaying = false
       }
-    }.onFailure { err ->
+    } catch (cancel: CancellationException) {
+      throw cancel
+    } catch (err: Throwable) {
       listError = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+      PhotoCastLog.error("Médias TV", "Échec chargement liste", err)
     }
     isLoadingList = false
   }
@@ -708,6 +831,7 @@ fun TvConnectedMediaScreen(
       MetricsHudOverlay(
         metrics = latestMetrics,
         cacheUsedBytes = mediaClient.thumbCache.sizeBytes() + mediaClient.photoCache.sizeBytes(),
+        cacheMaxBytes = mediaClient.totalCacheBudgetBytes.toLong(),
         modifier = Modifier
           .align(Alignment.BottomEnd)
           .padding(24.dp),
@@ -771,6 +895,7 @@ private fun TvFullscreenPhotoViewer(
 
   var displayedBitmap by remember(item.id) { mutableStateOf<Bitmap?>(null) }
   var viewerError by remember(item.id) { mutableStateOf<String?>(null) }
+  var consecutiveErrors by remember { mutableIntStateOf(0) }
 
   // Mode immersif strict (PARTIE 1) : aucune info affichée par défaut.
   var showInfoOverlay by remember { mutableStateOf(false) }
@@ -780,6 +905,13 @@ private fun TvFullscreenPhotoViewer(
 
   val favAddedMsg = stringResource(id = R.string.tv_favorite_added)
   val favRemovedMsg = stringResource(id = R.string.tv_favorite_removed)
+
+  DisposableEffect(item.id) {
+    onDispose {
+      mediaClient.cancelByTagPrefix("photo_${item.id}")
+      displayedBitmap = null
+    }
+  }
 
   LaunchedEffect(Unit) {
     viewerFocus.requestFocus()
@@ -802,8 +934,9 @@ private fun TvFullscreenPhotoViewer(
     items.size,
     slideshowConfig.intervalSeconds,
     slideshowConfig.loop,
+    viewerError,
   ) {
-    if (isSlideshow && slideshowPlaying && items.size > 1) {
+    if (isSlideshow && slideshowPlaying && items.size > 1 && viewerError == null) {
       delay(slideshowConfig.intervalSeconds * 1000L)
       if (currentIndex < items.lastIndex) {
         onChangeIndex(currentIndex + 1)
@@ -817,36 +950,67 @@ private fun TvFullscreenPhotoViewer(
     }
   }
 
+  // Passage automatique propre à la photo suivante en cas d'erreur de chargement/décodage
+  // (évite tout blocage et stoppe si toute la liste est en échec)
+  LaunchedEffect(item.id, viewerError, consecutiveErrors, items.size) {
+    val err = viewerError ?: return@LaunchedEffect
+    if (items.size <= 1) return@LaunchedEffect
+    if (consecutiveErrors >= items.size) {
+      PhotoCastLog.warn("Visionneuse TV", "Arrêt auto-passage : toutes les photos ont échoué ($err).")
+      return@LaunchedEffect
+    }
+    delay(2_500L)
+    if (currentIndex < items.lastIndex) {
+      onChangeIndex(currentIndex + 1)
+    } else if (isSlideshow && slideshowConfig.loop) {
+      onChangeIndex(0)
+    }
+  }
+
   LaunchedEffect(item.id, tvWidth, tvHeight) {
     viewerError = null
-
-    val thumbBytes = runCatching {
-      mediaClient.fetchThumbnail(item, 360, 240).bytes
-    }.getOrNull()
-    if (thumbBytes != null && displayedBitmap == null) {
-      displayedBitmap = withContext(Dispatchers.Default) {
-        BitmapFactory.decodeByteArray(thumbBytes, 0, thumbBytes.size)
+    try {
+      // 1) Miniature échantillonnée instantanée (Dispatchers.IO)
+      val thumbBitmap = withContext(Dispatchers.IO) {
+        val thumbBytes = runCatching {
+          mediaClient.fetchThumbnail(item, 360, 240).bytes
+        }.getOrNull() ?: return@withContext null
+        ensureActive()
+        TvBitmapDecoder.decodeSampled(thumbBytes, maxWidth = 360, maxHeight = 240)
       }
-    }
+      if (thumbBitmap != null && displayedBitmap == null) {
+        displayedBitmap = thumbBitmap
+      }
 
-    if (item.type == MediaType.PHOTO) {
-      runCatching {
-        mediaClient.fetchPhoto(item, maxWidth = tvWidth, maxHeight = tvHeight).bytes
-      }.onSuccess { fullBytes ->
-        val decoded = withContext(Dispatchers.Default) {
-          BitmapFactory.decodeByteArray(fullBytes, 0, fullBytes.size)
+      // 2) Photo adaptée à la résolution TV (max 1920×1080 ou 3840×2160 sur TV 4K)
+      if (item.type == MediaType.PHOTO) {
+        ensureActive()
+        val decodedFull = withContext(Dispatchers.IO) {
+          val fullBytes = mediaClient.fetchPhoto(item, maxWidth = tvWidth, maxHeight = tvHeight).bytes
+          ensureActive()
+          TvBitmapDecoder.decodeSampled(fullBytes, maxWidth = tvWidth, maxHeight = tvHeight)
         }
-        if (decoded != null) {
-          displayedBitmap = decoded
+        if (decodedFull != null) {
+          displayedBitmap = decodedFull
+          consecutiveErrors = 0
         } else {
-          viewerError = "Format d’image illisible."
+          consecutiveErrors += 1
+          val msg = "Format d’image illisible (${item.displayName})."
+          PhotoCastLog.warn("Visionneuse TV", msg)
+          viewerError = msg
         }
-      }.onFailure { err ->
-        viewerError = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
       }
-    }
 
-    prefetcher.prefetchAround(items, currentIndex, tvWidth, tvHeight)
+      // 3) Préchargement borné : 1 photo suivante + 1 précédente
+      prefetcher.prefetchAround(items, currentIndex, tvWidth, tvHeight)
+    } catch (cancel: CancellationException) {
+      throw cancel
+    } catch (err: Throwable) {
+      consecutiveErrors += 1
+      val msg = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+      PhotoCastLog.error("Visionneuse TV", "Échec chargement ${item.displayName}", err)
+      viewerError = msg
+    }
   }
 
   val activeTransition = if (isSlideshow) slideshowConfig.transition else SlideshowTransition.FADE
@@ -988,7 +1152,11 @@ private fun TvFullscreenPhotoViewer(
       } else if (err != null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
           Text(
-            text = stringResource(id = R.string.tv_viewer_error, err),
+            text = if (items.size > 1 && consecutiveErrors < items.size) {
+              stringResource(id = R.string.tv_viewer_skipping_error, err)
+            } else {
+              stringResource(id = R.string.tv_viewer_error, err)
+            },
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.tertiary,
             textAlign = TextAlign.Center,
@@ -1094,9 +1262,11 @@ private fun TvFullscreenPhotoViewer(
 private fun MetricsHudOverlay(
   metrics: LoadMetrics?,
   cacheUsedBytes: Long,
+  cacheMaxBytes: Long,
   modifier: Modifier = Modifier,
 ) {
   val cacheMb = cacheUsedBytes / (1024.0 * 1024.0)
+  val cacheMaxMb = cacheMaxBytes / (1024.0 * 1024.0)
   Surface(
     colors = SurfaceDefaults.colors(containerColor = TvGlassSurface),
     shape = RoundedCornerShape(14.dp),
@@ -1137,7 +1307,11 @@ private fun MetricsHudOverlay(
         }
       }
       Text(
-        text = stringResource(id = R.string.tv_metrics_cache, String.format(Locale.FRANCE, "%.1f", cacheMb).replace(',', '.').toDoubleOrNull() ?: cacheMb),
+        text = stringResource(
+          id = R.string.tv_metrics_cache,
+          String.format(Locale.FRANCE, "%.1f", cacheMb).replace(',', '.').toDoubleOrNull() ?: cacheMb,
+          String.format(Locale.FRANCE, "%.1f", cacheMaxMb).replace(',', '.').toDoubleOrNull() ?: cacheMaxMb,
+        ),
         style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
         color = MaterialTheme.colorScheme.secondary,
       )

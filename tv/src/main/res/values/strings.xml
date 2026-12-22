@@ -21,6 +21,7 @@
     <string name="tv_tile_error">Erreur</string>
     <string name="tv_viewer_loading">Chargement de la photo…</string>
     <string name="tv_viewer_error">Erreur de chargement : %1$s</string>
+    <string name="tv_viewer_skipping_error">Erreur : %1$s — passage à la photo suivante…</string>
     <string name="tv_viewer_video_loading">Chargement de la vidéo…</string>
     <string name="tv_viewer_video_error">Impossible de lire la vidéo : %1$s</string>
     <string name="tv_viewer_video_hint">OK : Lecture/Pause • Gauche/Droite : ±10 s • Haut/Bas : préc./suiv. • Retour : grille</string>
@@ -51,8 +52,8 @@
     <string name="tv_metrics_speed">Débit : %1$s</string>
     <string name="tv_metrics_size">Volume : %1$d Ko</string>
     <string name="tv_metrics_res">Résolution : %1$s</string>
-    <string name="tv_metrics_cache">Cache RAM : %1$.1f / 64 Mo</string>
-    <string name="tv_metrics_prefetch">Préchargement : 3 suiv. / 1 préc.</string>
+    <string name="tv_metrics_cache">Cache RAM : %1$.1f / %2$.1f Mo</string>
+    <string name="tv_metrics_prefetch">Préchargement : 1 suiv. / 1 préc.</string>
     <string name="tv_viewer_hint">Gauche/Droite : changer • Haut : favori • OK : infos • Retour : fermer</string>
     <string name="tv_slideshow_hint">Gauche/Droite : changer • OK : pause/infos • Haut : favori • Retour : quitter</string>
     <string name="tv_viewer_counter">%1$d / %2$d</string>

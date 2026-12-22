@@ -102,12 +102,18 @@ class MediaServerPerformanceTest {
     val tvId = TlsIdentity.generate("TV")
     val token = "session_token_test_123456"
 
+    val receivedStatus = AtomicReference<PlaybackStatusReport?>()
+    val statusLatch = CountDownLatch(1)
     val server = PhoneMediaServer(
       identity = phoneId,
       pinnedTvFingerprint = tvId.fingerprintHex,
       sessionToken = token,
       mediaProvider = fakeProvider,
       allowLoopbackForTests = true,
+      onPlaybackStatus = { report ->
+        receivedStatus.set(report)
+        statusLatch.countDown()
+      },
     )
     val port = server.start()
     val client = TvMediaClient(
@@ -180,17 +186,58 @@ class MediaServerPerformanceTest {
       val unauthorizedFailed = runCatching { badTokenClient.fetchMediaPage() }.isFailure
       assertTrue(unauthorizedFailed)
 
-      // 6) WebSocket TLS temps réel pour les commandes
-      val received = AtomicReference<RemoteCommand?>()
+      // 6) WebSocket TLS temps réel pour les commandes enrichies (vitesse, transition, volume, muet)
+      val received = AtomicReference<RemoteCommandMessage?>()
       val latch = CountDownLatch(1)
-      client.connectCommandsWebSocket { cmd ->
-        received.set(cmd)
+      client.connectCommandsWebSocketMessages { msg ->
+        received.set(msg)
         latch.countDown()
       }
       Thread.sleep(250L)
-      server.broadcastCommand(RemoteCommand.NEXT)
-      assertTrue("Command should arrive via TLS WebSocket", latch.await(4, TimeUnit.SECONDS))
-      assertEquals(RemoteCommand.NEXT, received.get())
+      server.broadcastCommandMessage(
+        RemoteCommandMessage(
+          command = RemoteCommand.SET_MUSIC_VOLUME,
+          intervalSeconds = 10,
+          transitionName = SlideshowTransition.KEN_BURNS.name,
+          musicVolume = 0.45f,
+          musicEnabled = true,
+        )
+      )
+      assertTrue("Command message should arrive via TLS WebSocket", latch.await(4, TimeUnit.SECONDS))
+      val got = received.get()
+      assertNotNull(got)
+      assertEquals(RemoteCommand.SET_MUSIC_VOLUME, got?.command)
+      assertEquals(10, got?.intervalSeconds)
+      assertEquals(SlideshowTransition.KEN_BURNS.name, got?.transitionName)
+      assertEquals(0.45f, got?.musicVolume ?: -1f, 0.001f)
+      assertEquals(true, got?.musicEnabled)
+
+      // 6b) Remontée d'état en direct TV -> téléphone via POST /api/status
+      val statusOk = client.reportPlaybackStatus(
+        PlaybackStatusReport(
+          mediaId = 42L,
+          displayName = "coucher_soleil.jpg",
+          albumName = "Vacances",
+          isVideo = false,
+          isPlaying = true,
+          isSlideshow = true,
+          index = 2,
+          totalCount = 12,
+          intervalSeconds = 10,
+          transitionName = SlideshowTransition.KEN_BURNS.name,
+          musicVolume = 0.45f,
+          musicEnabled = true,
+        )
+      )
+      assertTrue(statusOk)
+      assertTrue("Playback status should reach server callback", statusLatch.await(4, TimeUnit.SECONDS))
+      val gotStatus = receivedStatus.get()
+      assertNotNull(gotStatus)
+      assertEquals(42L, gotStatus?.mediaId)
+      assertEquals("coucher_soleil.jpg", gotStatus?.displayName)
+      assertEquals(2, gotStatus?.index)
+      assertEquals(12, gotStatus?.totalCount)
+      assertEquals(0.45f, gotStatus?.musicVolume ?: -1f, 0.001f)
 
       // 7) Purge complète du cache mémoire à la fermeture
       assertTrue(client.photoCache.sizeBytes() > 0L)
