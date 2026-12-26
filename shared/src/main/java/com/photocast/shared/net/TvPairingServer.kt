@@ -105,8 +105,15 @@ class TvPairingServer(
     while (running && !server.isClosed) {
       val socket = try {
         server.accept() as SSLSocket
-      } catch (_: Exception) {
-        break
+      } catch (e: Exception) {
+        if (!running || server.isClosed) break
+        PhotoCastLog.warn("Serveur TV", "Erreur accept transitoire : ${e.message ?: e.javaClass.simpleName}")
+        try {
+          Thread.sleep(50L)
+        } catch (_: InterruptedException) {
+          break
+        }
+        continue
       }
 
       val remoteAddress = socket.inetAddress

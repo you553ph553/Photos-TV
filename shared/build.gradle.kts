@@ -24,6 +24,7 @@ dependencies {
   api(libs.bouncycastle.bcpkix)
   api(libs.gson)
   api(libs.okhttp)
+  api(libs.zxing.core)
 
   testImplementation(libs.junit)
 }

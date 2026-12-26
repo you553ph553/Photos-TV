@@ -14,7 +14,15 @@
     <string name="error_invalid_ip">Entrez une adresse IP locale valide (ex. 192.168.1.42).</string>
     <string name="state_requesting_code">Connexion sécurisée à la TV…</string>
     <string name="code_screen_title">Code affiché sur %1$s</string>
-    <string name="code_screen_hint">Saisissez les 6 chiffres affichés sur votre téléviseur.</string>
+    <string name="code_screen_hint">Saisissez les 6 chiffres ou scannez le QR affiché sur votre téléviseur.</string>
+    <string name="action_scan_qr">Scanner le QR de la TV</string>
+    <string name="action_scan_qr_code_screen">Ou scanner le QR affiché</string>
+    <string name="qr_scanner_title">Scanner le QR code</string>
+    <string name="qr_scanner_hint">Pointez l’appareil photo vers le QR code affiché sur votre téléviseur PhotoCast.</string>
+    <string name="qr_camera_permission_rationale">L’accès à la caméra est nécessaire uniquement pour lire le QR code local de votre TV.</string>
+    <string name="qr_camera_permission_action">Autoriser la caméra</string>
+    <string name="qr_invalid_code">Ce QR code ne correspond pas à PhotoCast.</string>
+    <string name="qr_non_local_error">QR code refusé : adresse hors du réseau Wi-Fi local.</string>
     <string name="code_field_label">Code à 6 chiffres</string>
     <string name="code_remaining_time">Valide encore %1$d s</string>
     <string name="code_attempts_left">%1$d essai(s) restant(s)</string>

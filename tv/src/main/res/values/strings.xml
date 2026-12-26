@@ -1,11 +1,14 @@
 <resources>
     <string name="app_name">PhotoCast TV</string>
     <string name="tv_waiting_title">En attente du téléphone</string>
-    <string name="tv_waiting_hint">Ouvrez PhotoCast sur votre téléphone Android puis appuyez sur « Rechercher ma TV ».</string>
+    <string name="tv_waiting_hint">Ouvrez PhotoCast sur votre téléphone Android, appuyez sur « Rechercher ma TV » ou scannez le QR code.</string>
     <string name="tv_ip_label">Adresse IP : %1$s</string>
     <string name="tv_ip_unavailable">Wi-Fi local indisponible</string>
-    <string name="tv_code_title">Code d’appairage</string>
-    <string name="tv_code_subtitle">Saisissez ce code sur %1$s</string>
+    <string name="tv_waiting_qr_caption">Scanner pour connecter</string>
+    <string name="tv_code_title">Code ou QR d’appairage</string>
+    <string name="tv_code_subtitle">Saisissez le code ou scannez le QR code sur %1$s</string>
+    <string name="tv_code_side_hint">Saisissez ces 6 chiffres</string>
+    <string name="tv_code_qr_caption">Ou scannez ce QR</string>
     <string name="tv_code_remaining">Expire dans %1$d s</string>
     <string name="tv_code_attempts">%1$d essai(s) restant(s)</string>
     <string name="tv_locked_title">Appairage bloqué temporairement</string>
@@ -25,8 +28,10 @@
     <string name="tv_viewer_video_loading">Chargement de la vidéo…</string>
     <string name="tv_viewer_video_error">Impossible de lire la vidéo : %1$s</string>
     <string name="tv_viewer_video_hint">OK : Lecture/Pause • Gauche/Droite : ±10 s • Haut/Bas : préc./suiv. • Retour : grille</string>
+    <string name="tv_viewer_video_slideshow_hint">Diaporama vidéo : lecture complète à la suite • OK : pause • Haut/Bas : préc./suiv. • Retour : quitter</string>
     <string name="tv_viewer_video_paused">En pause</string>
     <string name="tv_viewer_video_playing">Lecture</string>
+    <string name="tv_action_play_videos_slideshow">Lire les vidéos à la suite</string>
     <string name="tv_action_refresh">Actualiser</string>
     <string name="tv_action_retry">Réessayer</string>
     <string name="tv_action_metrics">Mode test</string>
@@ -147,6 +152,8 @@
 
     <string name="cd_tv_banner">Bannière PhotoCast TV</string>
     <string name="cd_tv_icon">Icône PhotoCast TV</string>
+    <string name="cd_tv_connect_qr">QR code de connexion à la TV</string>
+    <string name="cd_tv_pair_qr">QR code d’appairage de la TV</string>
 
     <!-- Mises à jour GitHub Releases -->
     <string name="tv_action_updates">Mises à jour</string>

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.runtime.Composable
@@ -454,6 +455,22 @@ fun TvConnectedMediaScreen(
           totalCount = viewerItems.size,
           mediaClient = mediaClient,
           remotePlaybackSignal = remotePlaybackSignal,
+          autoAdvanceOnEnd = isSlideshowActive && slideshowPlaying && viewerItems.size > 1,
+          isSlideshow = isSlideshowActive,
+          onToggleSlideshowPlaying = { playing ->
+            if (isSlideshowActive) slideshowPlaying = playing
+          },
+          onVideoEnded = {
+            if (viewerIndex < viewerItems.lastIndex) {
+              viewerIndex += 1
+              lastViewedItemId = viewerItems[viewerIndex].id
+            } else if (slideshowConfig.loop && viewerItems.size > 1) {
+              viewerIndex = 0
+              lastViewedItemId = viewerItems[viewerIndex].id
+            } else {
+              slideshowPlaying = false
+            }
+          },
           onPreviousItem = {
             if (viewerIndex > 0) {
               viewerIndex -= 1
@@ -720,6 +737,33 @@ fun TvConnectedMediaScreen(
                   TvNavSection.VIDEOS -> SectionScaffold(
                     title = stringResource(id = R.string.tv_nav_videos),
                     subtitle = stringResource(id = R.string.tv_section_videos_subtitle, videoItems.size),
+                    action = if (videoItems.size > 1) {
+                      {
+                        Button(
+                          onClick = { openMedia(videoItems.first(), videoItems, slideshow = true) },
+                          colors = ButtonDefaults.colors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            focusedContainerColor = MaterialTheme.colorScheme.onBackground,
+                            focusedContentColor = MaterialTheme.colorScheme.background,
+                          ),
+                          modifier = Modifier.testTag("tv_play_videos_slideshow_button"),
+                        ) {
+                          Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                          )
+                          Spacer(modifier = Modifier.width(8.dp))
+                          Text(
+                            text = stringResource(id = R.string.tv_action_play_videos_slideshow),
+                            style = MaterialTheme.typography.labelLarge,
+                          )
+                        }
+                      }
+                    } else {
+                      null
+                    },
                   ) {
                     if (videoItems.isEmpty()) {
                       Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -847,6 +891,7 @@ fun TvConnectedMediaScreen(
 private fun SectionScaffold(
   title: String,
   subtitle: String,
+  action: (@Composable () -> Unit)? = null,
   content: @Composable () -> Unit,
 ) {
   Column(
@@ -855,17 +900,32 @@ private fun SectionScaffold(
       .padding(top = 24.dp),
     verticalArrangement = Arrangement.spacedBy(16.dp),
   ) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-      Text(
-        text = title,
-        style = MaterialTheme.typography.displaySmall,
-        color = MaterialTheme.colorScheme.onBackground,
-      )
-      Text(
-        text = subtitle,
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-      )
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(end = 36.dp),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Column(
+        modifier = Modifier.weight(1f),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+      ) {
+        Text(
+          text = title,
+          style = MaterialTheme.typography.displaySmall,
+          color = MaterialTheme.colorScheme.onBackground,
+        )
+        Text(
+          text = subtitle,
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      if (action != null) {
+        Spacer(modifier = Modifier.width(16.dp))
+        action()
+      }
     }
     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
       content()

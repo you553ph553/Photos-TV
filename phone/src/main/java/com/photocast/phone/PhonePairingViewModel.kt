@@ -27,6 +27,8 @@ import com.photocast.shared.net.PairingResult
 import com.photocast.shared.net.PendingTvChallenge
 import com.photocast.shared.net.PhonePairingClient
 import com.photocast.shared.security.LocalNetworkValidator
+import com.photocast.shared.security.PairingQrPayload
+import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -301,6 +303,66 @@ class PhonePairingViewModel(application: Application) : AndroidViewModel(applica
     _manualError.value = null
   }
 
+  /**
+   * Traite un QR code scanné (format photocast://connect ou photocast://pair).
+   * Retourne un message d'erreur français si invalide ou hors Wi-Fi local, null si accepté.
+   */
+  fun handleScannedQr(raw: String): String? {
+    val payload = PairingQrPayload.parse(raw)
+      ?: return getApplication<Application>().getString(R.string.qr_invalid_code)
+
+    val hostValid = runCatching {
+      val addr = InetAddress.getByName(payload.host)
+      LocalNetworkValidator.isLocalAddress(addr, allowLoopback = false)
+    }.getOrDefault(false)
+    if (!hostValid) {
+      return getApplication<Application>().getString(R.string.qr_non_local_error)
+    }
+
+    _manualError.value = null
+    searchTimeoutJob?.cancel()
+    countdownJob?.cancel()
+    discovery.stopDiscovery()
+
+    return when (payload) {
+      is PairingQrPayload.Connect -> {
+        PhotoCastLog.info("QR", "QR de connexion scanné pour ${payload.tvName} (${payload.host}:${payload.port}).")
+        requestCodeForHost(payload.host, payload.port)
+        null
+      }
+      is PairingQrPayload.Pair -> {
+        PhotoCastLog.info("QR", "QR d’appairage scanné pour ${payload.tvName} (${payload.host}:${payload.port}).")
+        val existingChallenge = (_uiState.value as? PhoneConnectionState.EnterCode)?.challenge
+        val fingerprint = payload.tvCertFingerprint.ifBlank { existingChallenge?.tvCertFingerprint.orEmpty() }
+        if (fingerprint.isBlank()) {
+          // Aucune empreinte TLS disponible : on demande un nouveau challenge pour épingler proprement
+          requestCodeForHost(payload.host, payload.port)
+          return null
+        }
+
+        val challenge = PendingTvChallenge(
+          host = payload.host,
+          port = payload.port,
+          tvName = payload.tvName,
+          pairingId = payload.pairingId,
+          tvCertFingerprint = fingerprint,
+          expiresAtMillis = existingChallenge?.expiresAtMillis
+            ?: (System.currentTimeMillis() + PhotoCastConstants.PAIRING_CODE_TTL_SECONDS * 1000L),
+          attemptsRemaining = existingChallenge?.attemptsRemaining ?: PhotoCastConstants.PAIRING_MAX_ATTEMPTS,
+        )
+        _uiState.value = PhoneConnectionState.EnterCode(
+          challenge = challenge,
+          remainingSeconds = ((challenge.expiresAtMillis - System.currentTimeMillis() + 999L) / 1000L)
+            .coerceAtLeast(1L),
+          attemptsRemaining = challenge.attemptsRemaining,
+          isVerifying = false,
+        )
+        submitCode(payload.code, autoFallbackOnExpired = true)
+        null
+      }
+    }
+  }
+
   private fun requestCodeForHost(host: String, port: Int) {
     searchTimeoutJob?.cancel()
     countdownJob?.cancel()
@@ -329,7 +391,7 @@ class PhonePairingViewModel(application: Application) : AndroidViewModel(applica
     }
   }
 
-  fun submitCode(rawCode: String) {
+  fun submitCode(rawCode: String, autoFallbackOnExpired: Boolean = false) {
     val current = _uiState.value as? PhoneConnectionState.EnterCode ?: return
     if (current.isExpired || current.isVerifying) return
 
@@ -360,12 +422,19 @@ class PhonePairingViewModel(application: Application) : AndroidViewModel(applica
         }
         is PairingResult.CodeExpired -> {
           countdownJob?.cancel()
-          _uiState.value = current.copy(
-            remainingSeconds = 0L,
-            isVerifying = false,
-            isExpired = true,
-            errorMessage = getApplication<Application>().getString(R.string.state_code_expired),
-          )
+          if (autoFallbackOnExpired) {
+            // Ex. si le QR appartenait à une session expirée ou à un autre certificat téléphone :
+            // on relance automatiquement une demande sécurisée sur la même TV.
+            PhotoCastLog.warn("QR", "QR expiré ou lié à un autre téléphone — nouvelle demande envoyée à la TV.")
+            requestCodeForHost(current.challenge.host, current.challenge.port)
+          } else {
+            _uiState.value = current.copy(
+              remainingSeconds = 0L,
+              isVerifying = false,
+              isExpired = true,
+              errorMessage = getApplication<Application>().getString(R.string.state_code_expired),
+            )
+          }
         }
         is PairingResult.LockedOut -> {
           countdownJob?.cancel()
@@ -519,16 +588,33 @@ class PhonePairingViewModel(application: Application) : AndroidViewModel(applica
   private fun startHeartbeat(session: ActiveTvSession) {
     heartbeatJob?.cancel()
     heartbeatJob = viewModelScope.launch {
+      var consecutiveFailures = 0
+      val maxFailures = 6
       while (true) {
         delay(5_000L)
         val ok = pairingClient.ping(session)
-        if (!ok) {
-          stopMediaServer()
-          mediaProvider.clearMemoryCache()
-          cacheManager.purgeAll()
-          _uiState.value = PhoneConnectionState.Idle
-          _manualError.value = "Connexion avec la TV interrompue."
-          break
+        if (ok) {
+          if (consecutiveFailures > 0) {
+            PhotoCastLog.info("Appairage", "Connexion rétablie avec ${session.tvName}.")
+          }
+          consecutiveFailures = 0
+        } else {
+          consecutiveFailures += 1
+          PhotoCastLog.warn(
+            "Appairage",
+            "Battement de cœur TV manqué ($consecutiveFailures/$maxFailures).",
+          )
+          if (consecutiveFailures >= maxFailures) {
+            // Dernier effort pour libérer proprement l'état côté TV
+            runCatching { pairingClient.disconnect(session) }
+            stopMediaServer()
+            mediaProvider.clearMemoryCache()
+            cacheManager.purgeAll()
+            _mediaServerStatus.value = MediaServerStatus.Idle
+            _uiState.value = PhoneConnectionState.Idle
+            _manualError.value = "Connexion avec la TV interrompue."
+            break
+          }
         }
       }
     }

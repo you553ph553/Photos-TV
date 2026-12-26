@@ -8,8 +8,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -32,12 +34,16 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 class PhotoCastServerService : Service() {
 
+  private var wakeLock: PowerManager.WakeLock? = null
+  private var wifiLock: WifiManager.WifiLock? = null
+
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     when (intent?.action) {
       ACTION_STOP -> {
         PhotoCastLog.info("Service", "Arrêt demandé depuis la notification.")
+        releasePowerLocks()
         stopActiveServer()
         onStopRequestedFromNotification?.invoke()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -58,10 +64,12 @@ class PhotoCastServerService : Service() {
           } else {
             startForeground(NOTIFICATION_ID, notification)
           }
+          acquirePowerLocks()
           _isRunning.value = true
-          PhotoCastLog.info("Service", "Service de premier plan actif pour $tvName.")
+          PhotoCastLog.info("Service", "Service de premier plan actif pour $tvName (Wi-Fi maintenu éveillé).")
         }.onFailure { err ->
           PhotoCastLog.error("Service", "Impossible de démarrer la notification de service", err)
+          releasePowerLocks()
           _isRunning.value = false
         }
       }
@@ -70,8 +78,53 @@ class PhotoCastServerService : Service() {
   }
 
   override fun onDestroy() {
+    releasePowerLocks()
     _isRunning.value = false
     super.onDestroy()
+  }
+
+  private fun acquirePowerLocks() {
+    if (wakeLock?.isHeld != true) {
+      runCatching {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PhotoCast::MediaServerWakeLock")?.apply {
+          setReferenceCounted(false)
+          // Durée max de sécurité : 4 heures (renouvelée à chaque redémarrage de partage)
+          acquire(4L * 60L * 60L * 1000L)
+        }
+      }.onFailure { err ->
+        PhotoCastLog.warn("Service", "WakeLock non obtenu : ${err.message ?: err.javaClass.simpleName}")
+      }
+    }
+
+    if (wifiLock?.isHeld != true) {
+      runCatching {
+        val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+        } else {
+          @Suppress("DEPRECATION")
+          WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        }
+        wifiLock = wm?.createWifiLock(mode, "PhotoCast::MediaServerWifiLock")?.apply {
+          setReferenceCounted(false)
+          acquire()
+        }
+      }.onFailure { err ->
+        PhotoCastLog.warn("Service", "WifiLock non obtenu : ${err.message ?: err.javaClass.simpleName}")
+      }
+    }
+  }
+
+  private fun releasePowerLocks() {
+    runCatching {
+      if (wifiLock?.isHeld == true) wifiLock?.release()
+    }
+    wifiLock = null
+    runCatching {
+      if (wakeLock?.isHeld == true) wakeLock?.release()
+    }
+    wakeLock = null
   }
 
   private fun buildNotification(tvName: String): Notification {

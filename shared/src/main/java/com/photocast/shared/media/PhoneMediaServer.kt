@@ -169,8 +169,15 @@ class PhoneMediaServer(
     while (running && !server.isClosed) {
       val socket = try {
         server.accept() as SSLSocket
-      } catch (_: Exception) {
-        break
+      } catch (e: Exception) {
+        if (!running || server.isClosed) break
+        PhotoCastLog.warn("Serveur HTTPS", "Erreur accept transitoire : ${e.message ?: e.javaClass.simpleName}")
+        try {
+          Thread.sleep(50L)
+        } catch (_: InterruptedException) {
+          break
+        }
+        continue
       }
       val addr = socket.inetAddress
       if (addr == null || !LocalNetworkValidator.isLocalAddress(addr, allowLoopbackForTests)) {
@@ -186,7 +193,7 @@ class PhoneMediaServer(
       runCatching {
         ssl.enabledProtocols = arrayOf(TlsIdentity.PROTOCOL_TLS_1_3)
         ssl.tcpNoDelay = true
-        ssl.soTimeout = 30_000
+        ssl.soTimeout = 60_000
         ssl.startHandshake()
 
         val peerFp = TlsIdentity.extractPeerFingerprint(ssl) ?: return
@@ -224,6 +231,7 @@ class PhoneMediaServer(
           // Upgrade WebSocket TLS pour les commandes temps réel
           if (path == "/ws" && headers["upgrade"].equals("websocket", ignoreCase = true)) {
             PhotoCastLog.info("WebSocket", "GET /ws → 101 Switching Protocols")
+            ssl.soTimeout = 90_000
             handleWebSocket(input, output, headers)
             break
           }
@@ -634,7 +642,7 @@ class PhoneMediaServer(
       append("Content-Type: $contentType\r\n")
       append("Content-Length: ${bytes.size}\r\n")
       append("Cache-Control: no-store\r\n")
-      append("Keep-Alive: timeout=30, max=200\r\n")
+      append("Keep-Alive: timeout=60, max=200\r\n")
       extraHeaders.forEach { (k, v) -> append("$k: $v\r\n") }
       append("Connection: $connHeader\r\n\r\n")
     }

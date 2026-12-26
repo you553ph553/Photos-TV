@@ -22,6 +22,7 @@ sealed class TvPairingState {
     val phoneName: String,
     val expiresAtMillis: Long,
     val attemptsRemaining: Int,
+    val pairingId: String = "",
   ) : TvPairingState()
 
   data class LockedOut(
@@ -66,6 +67,7 @@ class PairingSessionManager(
     val phoneCertFingerprint: String,
     var mediaHost: String? = null,
     var mediaPort: Int? = null,
+    var lastActivityMillis: Long = 0L,
   )
 
   private val random = SecureRandom()
@@ -97,6 +99,7 @@ class PairingSessionManager(
         phoneName = ch.phoneName,
         expiresAtMillis = ch.expiresAtMillis,
         attemptsRemaining = ch.attemptsRemaining,
+        pairingId = ch.pairingId,
       )
     }
     return TvPairingState.Waiting
@@ -161,11 +164,24 @@ class PairingSessionManager(
     peerCertFingerprint: String,
     now: Long,
   ): WireMessage {
-    if (activeSession != null) {
-      return errorReply(
-        PairingErrorCode.BUSY,
-        "Un autre téléphone est déjà connecté à cette TV.",
-      )
+    val existing = activeSession
+    if (existing != null) {
+      val silentMs = now - existing.lastActivityMillis
+      val isStale = silentMs > STALE_SESSION_TIMEOUT_MS
+      if (isStale) {
+        PhotoCastLog.warn(
+          "Appairage",
+          "Session précédente inactive depuis ${silentMs / 1000L} s (${existing.phoneName}) — remplacement autorisé avec nouveau code.",
+        )
+        activeSession = null
+        emitState()
+        onSessionEnded()
+      } else {
+        return errorReply(
+          PairingErrorCode.BUSY,
+          "Un autre téléphone est déjà connecté à cette TV.",
+        )
+      }
     }
     if (now < lockedUntilMillis) {
       val remainingSec = remainingSeconds(lockedUntilMillis, now)
@@ -317,6 +333,7 @@ class PairingSessionManager(
       token = sessionToken,
       phoneName = ch.phoneName,
       phoneCertFingerprint = ch.phoneCertFingerprint,
+      lastActivityMillis = now,
     )
     pending = null
     lockoutLevel = 0
@@ -373,6 +390,7 @@ class PairingSessionManager(
     val session = activeSession ?: return errorReply(PairingErrorCode.UNAUTHORIZED, "Aucune session active.")
     session.mediaHost = chosenHost
     session.mediaPort = port
+    session.lastActivityMillis = clockMs()
     PhotoCastLog.info("Média", "Canal média prêt annoncé par ${session.phoneName} sur $chosenHost:$port.")
     emitState()
     return WireMessage(
@@ -387,6 +405,7 @@ class PairingSessionManager(
     if (!verifyAuthorizedRequest(message.sessionToken, peerCertFingerprint)) {
       return errorReply(PairingErrorCode.UNAUTHORIZED, "Session invalide ou expirée.")
     }
+    activeSession?.lastActivityMillis = clockMs()
     return WireMessage(type = MessageType.PONG, deviceName = tvName)
   }
 
@@ -474,6 +493,8 @@ class PairingSessionManager(
     WireMessage(type = MessageType.PAIR_ERROR, errorCode = code, errorMessage = message)
 
   companion object {
+    const val STALE_SESSION_TIMEOUT_MS = 25_000L
+
     fun generateSixDigitCode(): String {
       val n = SecureRandom().nextInt(1_000_000)
       return n.toString().padStart(PhotoCastConstants.PAIRING_CODE_LENGTH, '0')

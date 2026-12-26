@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tv
@@ -106,6 +107,7 @@ class MainActivity : ComponentActivity() {
         val musicEnabled by viewModel.musicEnabled.collectAsStateWithLifecycle()
         val logEntries by viewModel.logEntries.collectAsStateWithLifecycle()
         var showJournal by rememberSaveable { mutableStateOf(false) }
+        var showQrScanner by rememberSaveable { mutableStateOf(false) }
 
         Scaffold(
           modifier = Modifier.fillMaxSize(),
@@ -128,15 +130,34 @@ class MainActivity : ComponentActivity() {
             musicEnabled = musicEnabled,
             logEntries = logEntries,
             showJournal = showJournal,
-            onToggleJournal = { showJournal = !showJournal },
-            onOpenJournal = { showJournal = true },
+            showQrScanner = showQrScanner,
+            onToggleJournal = {
+              showQrScanner = false
+              showJournal = !showJournal
+            },
+            onOpenJournal = {
+              showQrScanner = false
+              showJournal = true
+            },
+            onOpenQrScanner = {
+              showJournal = false
+              showQrScanner = true
+            },
+            onCloseQrScanner = { showQrScanner = false },
+            onQrScanned = { raw ->
+              val err = viewModel.handleScannedQr(raw)
+              if (err == null) {
+                showQrScanner = false
+              }
+              err
+            },
             onClearLogs = viewModel::clearLogs,
             onStartSearch = viewModel::startSearch,
             onStopSearch = viewModel::stopSearch,
             onSelectTv = viewModel::connectToTv,
             onConnectManualIp = viewModel::connectManualIp,
             onClearManualError = viewModel::clearManualError,
-            onSubmitCode = viewModel::submitCode,
+            onSubmitCode = { code -> viewModel.submitCode(code) },
             onRequestNewCode = viewModel::requestNewCode,
             onCancelPairing = viewModel::cancelPairing,
             loadAlbumPreview = viewModel::loadAlbumPreview,
@@ -186,8 +207,12 @@ private fun PhonePairingScreen(
   musicEnabled: Boolean,
   logEntries: List<LogEntry>,
   showJournal: Boolean,
+  showQrScanner: Boolean,
   onToggleJournal: () -> Unit,
   onOpenJournal: () -> Unit,
+  onOpenQrScanner: () -> Unit,
+  onCloseQrScanner: () -> Unit,
+  onQrScanned: (String) -> String?,
   onClearLogs: () -> Unit,
   onStartSearch: () -> Unit,
   onStopSearch: () -> Unit,
@@ -243,6 +268,11 @@ private fun PhonePairingScreen(
           onClear = onClearLogs,
           onBack = onToggleJournal,
         )
+      } else if (showQrScanner && uiState !is PhoneConnectionState.Connected) {
+        PhoneQrScannerScreen(
+          onQrScanned = onQrScanned,
+          onClose = onCloseQrScanner,
+        )
       } else {
         when (uiState) {
           is PhoneConnectionState.Idle,
@@ -256,6 +286,7 @@ private fun PhonePairingScreen(
               manualError = manualError,
               onStartSearch = onStartSearch,
               onStopSearch = onStopSearch,
+              onOpenQrScanner = onOpenQrScanner,
               onSelectTv = onSelectTv,
               onConnectManualIp = onConnectManualIp,
               onClearManualError = onClearManualError,
@@ -266,6 +297,7 @@ private fun PhonePairingScreen(
             CodeEntryContent(
               state = uiState,
               onSubmitCode = onSubmitCode,
+              onOpenQrScanner = onOpenQrScanner,
               onRequestNewCode = onRequestNewCode,
               onCancel = onCancelPairing,
             )
@@ -362,6 +394,7 @@ private fun DiscoveryHomeContent(
   manualError: String?,
   onStartSearch: () -> Unit,
   onStopSearch: () -> Unit,
+  onOpenQrScanner: () -> Unit,
   onSelectTv: (DiscoveredTv) -> Unit,
   onConnectManualIp: (String) -> Unit,
   onClearManualError: () -> Unit,
@@ -408,6 +441,27 @@ private fun DiscoveryHomeContent(
         style = MaterialTheme.typography.labelLarge,
       )
     }
+  }
+
+  OutlinedButton(
+    onClick = onOpenQrScanner,
+    enabled = !isConnecting,
+    shape = RoundedCornerShape(14.dp),
+    modifier = Modifier
+      .fillMaxWidth()
+      .height(48.dp)
+      .testTag("scan_qr_home_button"),
+  ) {
+    Icon(
+      imageVector = Icons.Rounded.QrCodeScanner,
+      contentDescription = null,
+      modifier = Modifier.size(20.dp),
+    )
+    Spacer(modifier = Modifier.width(8.dp))
+    Text(
+      text = stringResource(id = R.string.action_scan_qr),
+      style = MaterialTheme.typography.labelLarge,
+    )
   }
 
   if (isSearching) {
@@ -585,6 +639,7 @@ private fun DiscoveryHomeContent(
 private fun CodeEntryContent(
   state: PhoneConnectionState.EnterCode,
   onSubmitCode: (String) -> Unit,
+  onOpenQrScanner: () -> Unit,
   onRequestNewCode: () -> Unit,
   onCancel: () -> Unit,
 ) {
@@ -735,6 +790,28 @@ private fun CodeEntryContent(
           } else {
             Text(text = stringResource(id = R.string.action_verify_code), style = MaterialTheme.typography.labelLarge)
           }
+        }
+      }
+
+      if (!state.isExpired && !state.isVerifying) {
+        OutlinedButton(
+          onClick = onOpenQrScanner,
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .testTag("scan_qr_code_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.QrCodeScanner,
+            contentDescription = null,
+            modifier = Modifier.size(20.dp),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            text = stringResource(id = R.string.action_scan_qr_code_screen),
+            style = MaterialTheme.typography.labelLarge,
+          )
         }
       }
 

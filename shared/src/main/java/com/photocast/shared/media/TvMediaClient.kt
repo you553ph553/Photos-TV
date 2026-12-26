@@ -5,17 +5,25 @@ import com.photocast.shared.diag.PhotoCastLog
 import com.photocast.shared.security.LocalNetworkValidator
 import com.photocast.shared.security.PairingProtocol
 import com.photocast.shared.security.TlsIdentity
+import java.io.EOFException
 import java.io.IOException
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 import java.security.KeyStore
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -73,7 +81,12 @@ class TvMediaClient(
   val metricsHistory: StateFlow<List<LoadMetrics>> = _metricsHistory.asStateFlow()
 
   private val client: OkHttpClient = buildPinnedOkHttpClient(identity, pinnedPhoneFingerprint)
+  @Volatile
   private var activeWebSocket: WebSocket? = null
+  private val isClosed = AtomicBoolean(false)
+  private val wsGeneration = AtomicInteger(0)
+  @Volatile
+  private var wsReconnectScheduler: ScheduledExecutorService? = null
 
   /** Client OkHttp TLS 1.3 épinglé réutilisé pour le streaming vidéo Media3 (keep-alive partagé). */
   val httpClient: OkHttpClient
@@ -280,7 +293,18 @@ class TvMediaClient(
   }
 
   fun connectCommandsWebSocketMessages(onMessage: (RemoteCommandMessage) -> Unit) {
+    if (isClosed.get()) return
+    val gen = wsGeneration.incrementAndGet()
     activeWebSocket?.cancel()
+    openWebSocketInternal(gen = gen, attempt = 0, onMessage = onMessage)
+  }
+
+  private fun openWebSocketInternal(
+    gen: Int,
+    attempt: Int,
+    onMessage: (RemoteCommandMessage) -> Unit,
+  ) {
+    if (isClosed.get() || wsGeneration.get() != gen) return
     val wsUrl = "wss://$urlHost:$port/ws"
     val request = authenticatedRequest(wsUrl).build()
     activeWebSocket = client.newWebSocket(
@@ -301,13 +325,38 @@ class TvMediaClient(
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
           val codePart = response?.code?.let { " (HTTP $it)" }.orEmpty()
           PhotoCastLog.warn("WebSocket TV", "Erreur WSS$codePart : ${t.message ?: t.javaClass.simpleName}")
+          if (response?.code == 401 || response?.code == 403) return
+          scheduleWebSocketReconnect(gen = gen, nextAttempt = attempt + 1, onMessage = onMessage)
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
           PhotoCastLog.info("WebSocket TV", "WSS fermé ($code)")
+          if (code != 1000 && !isClosed.get()) {
+            scheduleWebSocketReconnect(gen = gen, nextAttempt = attempt + 1, onMessage = onMessage)
+          }
         }
       },
     )
+  }
+
+  private fun scheduleWebSocketReconnect(
+    gen: Int,
+    nextAttempt: Int,
+    onMessage: (RemoteCommandMessage) -> Unit,
+  ) {
+    if (isClosed.get() || wsGeneration.get() != gen) return
+    if (nextAttempt > 8) return
+    val delayMs = (1_000L shl (nextAttempt - 1).coerceAtMost(3)).coerceAtMost(8_000L)
+    val scheduler = wsReconnectScheduler ?: Executors.newSingleThreadScheduledExecutor { r ->
+      Thread(r, "PhotoCast-WsReconnect").apply { isDaemon = true }
+    }.also { wsReconnectScheduler = it }
+    runCatching {
+      scheduler.schedule(
+        { openWebSocketInternal(gen = gen, attempt = nextAttempt, onMessage = onMessage) },
+        delayMs,
+        TimeUnit.MILLISECONDS,
+      )
+    }
   }
 
   fun cancelByTagPrefix(prefix: String) {
@@ -327,6 +376,10 @@ class TvMediaClient(
   }
 
   fun close() {
+    isClosed.set(true)
+    wsGeneration.incrementAndGet()
+    wsReconnectScheduler?.shutdownNow()
+    wsReconnectScheduler = null
     activeWebSocket?.close(1000, "Déconnexion")
     activeWebSocket = null
     client.dispatcher.cancelAll()
@@ -340,6 +393,31 @@ class TvMediaClient(
       .header(PairingProtocol.TOKEN_HEADER, sessionToken)
 
   private suspend fun executeCancellable(
+    request: Request,
+    tag: String,
+  ): Pair<ByteArray, Pair<String?, String?>> {
+    try {
+      return executeOnceCancellable(request, tag)
+    } catch (e: IOException) {
+      // Une seule nouvelle tentative après purge des sockets keep-alive périmés
+      // en cas de micro-coupure Wi-Fi ou de socket fermé par le serveur.
+      val isTransient = e is EOFException ||
+        e is SocketException ||
+        e is SocketTimeoutException ||
+        e is java.net.ConnectException ||
+        (e.cause is EOFException) ||
+        (e.cause is SocketException) ||
+        (e.cause is SocketTimeoutException) ||
+        (e.cause is java.net.ConnectException)
+      if (!isTransient || isClosed.get()) throw e
+      PhotoCastLog.warn("Client TV", "Nouvelle tentative automatique après erreur réseau (${request.url.encodedPath}).")
+      client.connectionPool.evictAll()
+      delay(250L)
+      return executeOnceCancellable(request, tag)
+    }
+  }
+
+  private suspend fun executeOnceCancellable(
     request: Request,
     tag: String,
   ): Pair<ByteArray, Pair<String?, String?>> = suspendCancellableCoroutine { cont ->
@@ -437,7 +515,8 @@ class TvMediaClient(
       .sslSocketFactory(sslContext.socketFactory, trustManager)
       .hostnameVerifier { _, _ -> true } // L'identité est vérifiée par empreinte SHA-256 épinglée.
       .connectionSpecs(listOf(tls13Only))
-      .connectionPool(ConnectionPool(6, 60, TimeUnit.SECONDS))
+      .connectionPool(ConnectionPool(6, 20, TimeUnit.SECONDS))
+      .retryOnConnectionFailure(true)
       .connectTimeout(6, TimeUnit.SECONDS)
       .readTimeout(20, TimeUnit.SECONDS)
       .pingInterval(15, TimeUnit.SECONDS)

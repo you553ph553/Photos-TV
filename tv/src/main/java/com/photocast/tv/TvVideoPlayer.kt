@@ -42,6 +42,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -111,6 +112,10 @@ fun TvFullscreenVideoPlayer(
   totalCount: Int,
   mediaClient: TvMediaClient,
   remotePlaybackSignal: Pair<Int, RemotePlaybackAction>?,
+  autoAdvanceOnEnd: Boolean = false,
+  isSlideshow: Boolean = false,
+  onToggleSlideshowPlaying: ((Boolean) -> Unit)? = null,
+  onVideoEnded: () -> Unit = {},
   onPreviousItem: () -> Unit,
   onNextItem: () -> Unit,
   onClose: () -> Unit,
@@ -129,6 +134,12 @@ fun TvFullscreenVideoPlayer(
   var showOverlay by remember(item.id) { mutableStateOf(false) }
   var overlayTrigger by remember(item.id) { mutableIntStateOf(0) }
   var currentClockText by remember { mutableStateOf("") }
+
+  val currentAutoAdvance by rememberUpdatedState(autoAdvanceOnEnd)
+  val currentOnVideoEnded by rememberUpdatedState(onVideoEnded)
+  val currentErrorMessage by rememberUpdatedState(errorMessage)
+  val currentItemId by rememberUpdatedState(item.id)
+  val currentIsSlideshow by rememberUpdatedState(isSlideshow)
 
   val exoPlayer = remember(mediaClient) {
     val dataSourceFactory = OkHttpDataSource.Factory(mediaClient.httpClient)
@@ -193,7 +204,12 @@ fun TvFullscreenVideoPlayer(
           Player.STATE_ENDED -> {
             isBuffering = false
             isPlaying = false
-            revealOverlay()
+            if (currentAutoAdvance && currentErrorMessage == null) {
+              PhotoCastLog.info("Lecteur vidéo", "Fin de vidéo id=$currentItemId — passage automatique à la suivante.")
+              currentOnVideoEnded()
+            } else {
+              revealOverlay()
+            }
           }
           Player.STATE_IDLE -> {
             isBuffering = false
@@ -203,7 +219,7 @@ fun TvFullscreenVideoPlayer(
 
       override fun onIsPlayingChanged(playing: Boolean) {
         isPlaying = playing
-        if (!playing && errorMessage == null) {
+        if (!playing && currentErrorMessage == null && !currentIsSlideshow) {
           revealOverlay()
         }
       }
@@ -217,7 +233,7 @@ fun TvFullscreenVideoPlayer(
         isPlaying = false
         val friendly = formatPlayerError(error)
         errorMessage = friendly
-        PhotoCastLog.error("Lecteur vidéo", "Erreur lecture id=${item.id} : $friendly", error)
+        PhotoCastLog.error("Lecteur vidéo", "Erreur lecture id=$currentItemId : $friendly", error)
       }
     }
     exoPlayer.addListener(listener)
@@ -303,6 +319,15 @@ fun TvFullscreenVideoPlayer(
     }
   }
 
+  // En diaporama multi-médias, une vidéo illisible ne bloque pas la file : passage auto après 3 s.
+  LaunchedEffect(item.id, errorMessage, autoAdvanceOnEnd, totalCount) {
+    if (errorMessage != null && autoAdvanceOnEnd && totalCount > 1) {
+      delay(3_000L)
+      PhotoCastLog.warn("Lecteur vidéo", "Vidéo en erreur ignorée en diaporama — passage à la suivante.")
+      currentOnVideoEnded()
+    }
+  }
+
   Box(
     modifier = Modifier
       .fillMaxSize()
@@ -317,10 +342,13 @@ fun TvFullscreenVideoPlayer(
             if (exoPlayer.playbackState == Player.STATE_ENDED) {
               exoPlayer.seekTo(0L)
               exoPlayer.play()
+              onToggleSlideshowPlaying?.invoke(true)
             } else if (exoPlayer.isPlaying) {
               exoPlayer.pause()
+              onToggleSlideshowPlaying?.invoke(false)
             } else {
               exoPlayer.play()
+              onToggleSlideshowPlaying?.invoke(true)
             }
             revealOverlay()
             true
@@ -329,10 +357,13 @@ fun TvFullscreenVideoPlayer(
             if (exoPlayer.playbackState == Player.STATE_ENDED) {
               exoPlayer.seekTo(0L)
               exoPlayer.play()
+              onToggleSlideshowPlaying?.invoke(true)
             } else if (exoPlayer.isPlaying) {
               exoPlayer.pause()
+              onToggleSlideshowPlaying?.invoke(false)
             } else {
               exoPlayer.play()
+              onToggleSlideshowPlaying?.invoke(true)
             }
             revealOverlay()
             true
@@ -342,11 +373,13 @@ fun TvFullscreenVideoPlayer(
               exoPlayer.seekTo(0L)
             }
             exoPlayer.play()
+            onToggleSlideshowPlaying?.invoke(true)
             revealOverlay()
             true
           }
           Key.MediaPause -> {
             exoPlayer.pause()
+            onToggleSlideshowPlaying?.invoke(false)
             revealOverlay()
             true
           }
@@ -575,7 +608,9 @@ fun TvFullscreenVideoPlayer(
           }
 
           Text(
-            text = stringResource(id = R.string.tv_viewer_video_hint),
+            text = stringResource(
+              id = if (isSlideshow) R.string.tv_viewer_video_slideshow_hint else R.string.tv_viewer_video_hint,
+            ),
             style = MaterialTheme.typography.bodyMedium,
             color = Color.White.copy(alpha = 0.65f),
           )

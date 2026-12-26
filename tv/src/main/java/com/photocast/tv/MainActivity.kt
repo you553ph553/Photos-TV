@@ -25,17 +25,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.LockClock
-import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,6 +74,7 @@ import com.photocast.shared.diag.PhotoCastLog
 import com.photocast.shared.media.TvMediaClient
 import com.photocast.shared.net.TvPairingServer
 import com.photocast.shared.security.LocalNetworkValidator
+import com.photocast.shared.security.PairingQrPayload
 import com.photocast.shared.security.TvPairingState
 import com.photocast.tv.net.TvNsdAdvertiser
 import com.photocast.tv.ui.theme.PhotoCastTvTheme
@@ -93,6 +95,9 @@ class MainActivity : ComponentActivity() {
 
   private val serverState = mutableStateOf<TvPairingState>(TvPairingState.Waiting)
   private val localAddressLabel = mutableStateOf<String?>(null)
+  private val localHostState = mutableStateOf<String?>(null)
+  private val localPortState = mutableIntStateOf(0)
+  private val tvCertFingerprintState = mutableStateOf("")
   private var isImmersiveViewerActive: Boolean = false
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -174,6 +179,9 @@ class MainActivity : ComponentActivity() {
         TvPairingScreen(
           tvName = tvName,
           addressLabel = localAddressLabel.value,
+          localHost = localHostState.value,
+          localPort = localPortState.intValue,
+          tvCertFingerprint = tvCertFingerprintState.value,
           pairingState = liveState,
           mediaClient = activeMediaClient,
           logEntries = logEntries,
@@ -265,6 +273,9 @@ class MainActivity : ComponentActivity() {
     serverState.value = server.state.value
 
     val ip = LocalNetworkValidator.findLocalIpv4Address()
+    localHostState.value = ip
+    localPortState.intValue = port
+    tvCertFingerprintState.value = server.identity.fingerprintHex
     localAddressLabel.value = if (ip != null) "$ip:$port" else null
 
     val serviceName = "${PhotoCastConstants.NSD_SERVICE_NAME_PREFIX} - $tvName"
@@ -284,6 +295,9 @@ class MainActivity : ComponentActivity() {
 private fun TvPairingScreen(
   tvName: String,
   addressLabel: String?,
+  localHost: String?,
+  localPort: Int,
+  tvCertFingerprint: String,
   pairingState: TvPairingState,
   mediaClient: TvMediaClient?,
   logEntries: List<LogEntry>,
@@ -332,11 +346,20 @@ private fun TvPairingScreen(
           TvWaitingContent(
             tvName = tvName,
             addressLabel = addressLabel,
+            localHost = localHost,
+            localPort = localPort,
+            tvCertFingerprint = tvCertFingerprint,
             onOpenJournal = onOpenJournal,
             onOpenUpdates = onOpenUpdates,
           )
         }
-        is TvPairingState.ShowingCode -> TvCodeContent(state = pairingState)
+        is TvPairingState.ShowingCode -> TvCodeContent(
+          tvName = tvName,
+          localHost = localHost,
+          localPort = localPort,
+          tvCertFingerprint = tvCertFingerprint,
+          state = pairingState,
+        )
         is TvPairingState.LockedOut -> TvLockedContent(state = pairingState)
         is TvPairingState.Connected -> {
           if (mediaClient != null) {
@@ -366,6 +389,9 @@ private fun TvPairingScreen(
 private fun TvWaitingContent(
   tvName: String,
   addressLabel: String?,
+  localHost: String?,
+  localPort: Int,
+  tvCertFingerprint: String,
   onOpenJournal: () -> Unit,
   onOpenUpdates: () -> Unit,
 ) {
@@ -450,7 +476,7 @@ private fun TvWaitingContent(
           modifier = Modifier.testTag("tv_waiting_journal_button"),
         ) {
           Icon(
-            imageVector = Icons.Rounded.ReceiptLong,
+            imageVector = Icons.AutoMirrored.Rounded.ReceiptLong,
             contentDescription = null,
             modifier = Modifier.size(18.dp),
           )
@@ -485,21 +511,50 @@ private fun TvWaitingContent(
       }
     }
 
-    Image(
-      painter = painterResource(id = R.drawable.banner),
-      contentDescription = stringResource(id = R.string.cd_tv_banner),
-      contentScale = ContentScale.Crop,
-      modifier = Modifier
-        .weight(0.9f)
-        .aspectRatio(16f / 9f)
-        .clip(RoundedCornerShape(20.dp)),
-    )
+    val connectQrPayload = remember(localHost, localPort, tvName, tvCertFingerprint) {
+      if (!localHost.isNullOrBlank() && localPort > 0) {
+        PairingQrPayload.Connect(
+          host = localHost,
+          port = localPort,
+          tvName = tvName,
+          tvCertFingerprint = tvCertFingerprint,
+        ).encode()
+      } else {
+        null
+      }
+    }
+
+    if (connectQrPayload != null) {
+      TvQrCodeCard(
+        payload = connectQrPayload,
+        caption = stringResource(id = R.string.tv_waiting_qr_caption),
+        contentDescription = stringResource(id = R.string.cd_tv_connect_qr),
+        qrSize = 216.dp,
+        testTag = "tv_waiting_qr_card",
+      )
+    } else {
+      Image(
+        painter = painterResource(id = R.drawable.banner),
+        contentDescription = stringResource(id = R.string.cd_tv_banner),
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+          .weight(0.9f)
+          .aspectRatio(16f / 9f)
+          .clip(RoundedCornerShape(20.dp)),
+      )
+    }
   }
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun TvCodeContent(state: TvPairingState.ShowingCode) {
+private fun TvCodeContent(
+  tvName: String,
+  localHost: String?,
+  localPort: Int,
+  tvCertFingerprint: String,
+  state: TvPairingState.ShowingCode,
+) {
   var remainingSeconds by remember(state.expiresAtMillis) {
     mutableLongStateOf(
       ((state.expiresAtMillis - System.currentTimeMillis() + 999L) / 1000L).coerceAtLeast(0L)
@@ -520,9 +575,25 @@ private fun TvCodeContent(state: TvPairingState.ShowingCode) {
     state.code
   }
 
+  val pairQrPayload = remember(localHost, localPort, tvName, state.pairingId, state.code, tvCertFingerprint) {
+    if (!localHost.isNullOrBlank() && localPort > 0 && state.pairingId.isNotBlank() && state.code.length == 6) {
+      PairingQrPayload.Pair(
+        host = localHost,
+        port = localPort,
+        tvName = tvName,
+        pairingId = state.pairingId,
+        code = state.code,
+        tvCertFingerprint = tvCertFingerprint,
+      ).encode()
+    } else {
+      null
+    }
+  }
+
   Column(
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(20.dp),
+    modifier = Modifier.padding(horizontal = 40.dp),
   ) {
     Text(
       text = stringResource(id = R.string.tv_code_title),
@@ -533,23 +604,50 @@ private fun TvCodeContent(state: TvPairingState.ShowingCode) {
       text = stringResource(id = R.string.tv_code_subtitle, state.phoneName),
       style = MaterialTheme.typography.bodyLarge,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
+      textAlign = TextAlign.Center,
     )
 
-    Surface(
-      colors = SurfaceDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-      shape = RoundedCornerShape(28.dp),
-      border = Border(BorderStroke(2.dp, MaterialTheme.colorScheme.primary)),
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(32.dp),
     ) {
-      Text(
-        text = formattedCode,
-        fontFamily = FontFamily.Monospace,
-        fontWeight = FontWeight.Bold,
-        fontSize = 72.sp,
-        letterSpacing = 6.sp,
-        color = MaterialTheme.colorScheme.onBackground,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.padding(horizontal = 48.dp, vertical = 28.dp),
-      )
+      Surface(
+        colors = SurfaceDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        shape = RoundedCornerShape(28.dp),
+        border = Border(BorderStroke(2.dp, MaterialTheme.colorScheme.primary)),
+        modifier = Modifier.testTag("tv_code_card"),
+      ) {
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier.padding(horizontal = 44.dp, vertical = 32.dp),
+        ) {
+          Text(
+            text = formattedCode,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold,
+            fontSize = 68.sp,
+            letterSpacing = 6.sp,
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
+          )
+          Text(
+            text = stringResource(id = R.string.tv_code_side_hint),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+
+      if (pairQrPayload != null) {
+        TvQrCodeCard(
+          payload = pairQrPayload,
+          caption = stringResource(id = R.string.tv_code_qr_caption),
+          contentDescription = stringResource(id = R.string.cd_tv_pair_qr),
+          qrSize = 188.dp,
+          testTag = "tv_pair_qr_card",
+        )
+      }
     }
 
     Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
@@ -666,7 +764,7 @@ private fun TvConnectedWaitingMediaContent(
         modifier = Modifier.testTag("tv_waiting_media_journal_button"),
       ) {
         Icon(
-          imageVector = Icons.Rounded.ReceiptLong,
+          imageVector = Icons.AutoMirrored.Rounded.ReceiptLong,
           contentDescription = null,
           modifier = Modifier.size(20.dp),
         )
