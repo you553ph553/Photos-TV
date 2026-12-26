@@ -105,6 +105,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private const val MEDIA_PAGE_SIZE = 160
+
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun TvConnectedMediaScreen(
@@ -130,11 +132,15 @@ fun TvConnectedMediaScreen(
   val prefetcher = remember(mediaClient) { PhotoPrefetcher(mediaClient, scope) }
 
   var items by remember(mediaClient) { mutableStateOf<List<MediaItem>>(emptyList()) }
+  var totalMediaCount by remember(mediaClient) { mutableIntStateOf(0) }
+  var nextPageOffset by remember(mediaClient) { mutableIntStateOf(0) }
   var isLoadingList by remember(mediaClient) { mutableStateOf(true) }
+  var isLoadingMore by remember(mediaClient) { mutableStateOf(false) }
   var listError by remember(mediaClient) { mutableStateOf<String?>(null) }
   var refreshTrigger by remember(mediaClient) { mutableIntStateOf(0) }
   var musicRefreshTrigger by remember(mediaClient) { mutableIntStateOf(0) }
   var musicInfo by remember(mediaClient) { mutableStateOf(MusicTrackInfo()) }
+  var viewerPlaylistFilter by remember(mediaClient) { mutableStateOf<String?>(null) }
 
   // Navigation latérale & filtres actifs
   var activeSection by remember(mediaClient) { mutableStateOf(TvNavSection.HOME) }
@@ -207,12 +213,18 @@ fun TvConnectedMediaScreen(
   fun isItemFavorite(item: MediaItem): Boolean =
     item.isFavorite || sessionFavoriteIds.contains(item.id)
 
-  fun openMedia(item: MediaItem, playlist: List<MediaItem>, slideshow: Boolean = false) {
+  fun openMedia(
+    item: MediaItem,
+    playlist: List<MediaItem>,
+    slideshow: Boolean = false,
+    playlistFilter: String? = null,
+  ) {
     val safeList = if (playlist.isEmpty()) items else playlist
     val idx = safeList.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
     lastViewedItemId = item.id
     viewerItems = safeList
     viewerIndex = idx
+    viewerPlaylistFilter = playlistFilter
     isSlideshowActive = slideshow
     slideshowPlaying = slideshow
   }
@@ -238,8 +250,59 @@ fun TvConnectedMediaScreen(
     }
     prefetcher.cancelAll()
     viewerIndex = -1
+    viewerPlaylistFilter = null
     isSlideshowActive = false
     slideshowPlaying = false
+  }
+
+  fun loadNextPage() {
+    if (isLoadingList || isLoadingMore) return
+    val currentOffset = nextPageOffset
+    if (currentOffset <= 0 || currentOffset >= totalMediaCount) return
+    isLoadingMore = true
+    scope.launch {
+      try {
+        val page = withContext(Dispatchers.IO) {
+          mediaClient.fetchMediaPage(offset = currentOffset, limit = MEDIA_PAGE_SIZE)
+        }
+        totalMediaCount = page.totalCount
+        if (page.items.isEmpty()) {
+          nextPageOffset = totalMediaCount
+        } else {
+          val existingIds = items.asSequence().map { it.id }.toHashSet()
+          val appended = page.items.filter { existingIds.add(it.id) }
+          if (appended.isNotEmpty()) {
+            items = items + appended
+            when (viewerPlaylistFilter) {
+              "ALL" -> viewerItems = viewerItems + appended
+              "PHOTOS" -> {
+                val newPhotos = appended.filter { it.type == MediaType.PHOTO }
+                if (newPhotos.isNotEmpty()) viewerItems = viewerItems + newPhotos
+              }
+              "VIDEOS" -> {
+                val newVideos = appended.filter { it.type == MediaType.VIDEO }
+                if (newVideos.isNotEmpty()) viewerItems = viewerItems + newVideos
+              }
+            }
+          }
+          nextPageOffset = currentOffset + MEDIA_PAGE_SIZE
+          if (nextPageOffset > totalMediaCount) nextPageOffset = totalMediaCount
+          PhotoCastLog.info(
+            "Médias TV",
+            "Page suivante chargée : ${items.size} / $totalMediaCount média(s).",
+          )
+        }
+      } catch (cancel: CancellationException) {
+        throw cancel
+      } catch (err: Throwable) {
+        PhotoCastLog.warn(
+          "Médias TV",
+          "Échec chargement page suivante (offset=$currentOffset) : ${err.message ?: err.javaClass.simpleName}",
+        )
+      } finally {
+        isLoadingMore = false
+      }
+    }
   }
 
   // Commandes temps réel via WebSocket TLS (télécommande complète PARTIE 4)
@@ -383,9 +446,11 @@ fun TvConnectedMediaScreen(
     listError = null
     try {
       val page = withContext(Dispatchers.IO) {
-        mediaClient.fetchMediaPage(offset = 0, limit = 160)
+        mediaClient.fetchMediaPage(offset = 0, limit = MEDIA_PAGE_SIZE)
       }
       items = page.items
+      totalMediaCount = page.totalCount
+      nextPageOffset = page.items.size.coerceAtMost(page.totalCount)
 
       if (!hasRestoredPosition && page.items.isNotEmpty()) {
         hasRestoredPosition = true
@@ -444,6 +509,13 @@ fun TvConnectedMediaScreen(
     items.filter { it.isFavorite || sessionFavoriteIds.contains(it.id) }
   }
   val albumGroups = remember(items) { groupMediaByAlbum(items) }
+
+  // Préchargement paginé dans la visionneuse dès qu'on approche de la fin des éléments chargés
+  LaunchedEffect(isFullscreen, viewerIndex, viewerItems.size, nextPageOffset, totalMediaCount) {
+    if (isFullscreen && nextPageOffset < totalMediaCount && viewerIndex >= (viewerItems.lastIndex - 10).coerceAtLeast(0)) {
+      loadNextPage()
+    }
+  }
 
   Box(modifier = Modifier.fillMaxSize()) {
     if (isFullscreen && activeFullscreenItem != null) {
@@ -683,6 +755,7 @@ fun TvConnectedMediaScreen(
                   mediaClient = mediaClient,
                   onOpenItem = { item -> openMedia(item, group.items) },
                   onFocusItem = { focusedHeroItem = it },
+                  onLoadMore = ::loadNextPage,
                 )
               }
             }
@@ -704,7 +777,9 @@ fun TvConnectedMediaScreen(
                     lastViewedItemId = lastViewedItemId,
                     mediaClient = mediaClient,
                     onFocusItem = { focusedHeroItem = it },
-                    onOpenItem = { item, list -> openMedia(item, list) },
+                    onOpenItem = { item, list ->
+                      openMedia(item, list, playlistFilter = if (list === items) "ALL" else null)
+                    },
                     onOpenGroup = { activeGroup = it },
                     onToggleFavorite = ::toggleFavorite,
                     onStartSlideshow = ::launchConfiguredSlideshow,
@@ -728,8 +803,9 @@ fun TvConnectedMediaScreen(
                         lastViewedItemId = lastViewedItemId,
                         gridState = photosGridState,
                         mediaClient = mediaClient,
-                        onOpenItem = { item -> openMedia(item, photoItems) },
+                        onOpenItem = { item -> openMedia(item, photoItems, playlistFilter = "PHOTOS") },
                         onFocusItem = { focusedHeroItem = it },
+                        onLoadMore = ::loadNextPage,
                       )
                     }
                   }
@@ -779,8 +855,9 @@ fun TvConnectedMediaScreen(
                         lastViewedItemId = lastViewedItemId,
                         gridState = videosGridState,
                         mediaClient = mediaClient,
-                        onOpenItem = { item -> openMedia(item, videoItems) },
+                        onOpenItem = { item -> openMedia(item, videoItems, playlistFilter = "VIDEOS") },
                         onFocusItem = { focusedHeroItem = it },
+                        onLoadMore = ::loadNextPage,
                       )
                     }
                   }
@@ -817,6 +894,7 @@ fun TvConnectedMediaScreen(
                         mediaClient = mediaClient,
                         onOpenItem = { item -> openMedia(item, favoriteItems) },
                         onFocusItem = { focusedHeroItem = it },
+                        onLoadMore = ::loadNextPage,
                       )
                     }
                   }

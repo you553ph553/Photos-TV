@@ -97,6 +97,8 @@
     <string name="action_change_music">Changer</string>
     <string name="action_remove_music">Retirer</string>
     <string name="notif_action_stop">Arrêter</string>
+    <string name="notif_timeout_title">Partage interrompu</string>
+    <string name="notif_timeout_text">La durée maximale en arrière-plan a été atteinte. Rouvrez PhotoCast pour relancer le partage.</string>
     <string name="cd_phone_icon">Icône PhotoCast</string>
 
     <!-- Mises à jour GitHub Releases -->

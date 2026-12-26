@@ -77,6 +77,20 @@ class PhotoCastServerService : Service() {
     return START_NOT_STICKY
   }
 
+  override fun onTimeout(startId: Int, fgsType: Int) {
+    PhotoCastLog.warn(
+      "Service",
+      "Délai maximal du service de premier plan atteint (type=$fgsType) — arrêt propre du partage.",
+    )
+    releasePowerLocks()
+    stopActiveServer()
+    onStopRequestedFromNotification?.invoke()
+    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+    _isRunning.value = false
+    showTimeoutNotification()
+    stopSelf(startId)
+  }
+
   override fun onDestroy() {
     releasePowerLocks()
     _isRunning.value = false
@@ -184,9 +198,38 @@ class PhotoCastServerService : Service() {
     }
   }
 
+  private fun showTimeoutNotification() {
+    runCatching {
+      ensureChannel()
+      val openIntent = Intent(this, MainActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+      }
+      val openPendingIntent = PendingIntent.getActivity(
+        this,
+        3,
+        openIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+      val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+        .setSmallIcon(android.R.drawable.stat_sys_warning)
+        .setContentTitle(getString(R.string.notif_timeout_title))
+        .setContentText(getString(R.string.notif_timeout_text))
+        .setStyle(NotificationCompat.BigTextStyle().bigText(getString(R.string.notif_timeout_text)))
+        .setContentIntent(openPendingIntent)
+        .setAutoCancel(true)
+        .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+        .build()
+      val manager = getSystemService(NotificationManager::class.java)
+      manager?.notify(TIMEOUT_NOTIFICATION_ID, notification)
+    }.onFailure { err ->
+      PhotoCastLog.warn("Service", "Notification de fin de délai non affichée : ${err.message ?: err.javaClass.simpleName}")
+    }
+  }
+
   companion object {
     const val CHANNEL_ID = "photocast_sharing"
     const val NOTIFICATION_ID = 4101
+    const val TIMEOUT_NOTIFICATION_ID = 4102
     const val ACTION_START = "com.photocast.phone.action.START_SHARING"
     const val ACTION_STOP = "com.photocast.phone.action.STOP_SHARING"
     const val EXTRA_TV_NAME = "extra_tv_name"

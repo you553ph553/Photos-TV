@@ -3,11 +3,14 @@ package com.photocast.phone.media
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.util.Size
 import com.photocast.shared.PhotoCastConstants
@@ -44,6 +47,26 @@ class MediaStoreMediaProvider(
 
   private val itemIndex = ConcurrentHashMap<Long, MediaItem>()
 
+  private data class CachedMediaList(
+    val albumIds: Set<String>,
+    val items: List<MediaItem>,
+  )
+
+  private val mediaListLock = Any()
+
+  @Volatile
+  private var cachedMediaList: CachedMediaList? = null
+
+  private val galleryObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+    override fun onChange(selfChange: Boolean) {
+      invalidateMediaCache()
+    }
+
+    override fun onChange(selfChange: Boolean, uri: Uri?) {
+      invalidateMediaCache()
+    }
+  }
+
   @Volatile
   private var sharedAlbumIds: Set<String> = emptySet()
 
@@ -55,9 +78,34 @@ class MediaStoreMediaProvider(
 
   private val musicVersionCounter = AtomicLong(0L)
 
+  init {
+    runCatching {
+      resolver.registerContentObserver(
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+        true,
+        galleryObserver,
+      )
+      resolver.registerContentObserver(
+        MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+        true,
+        galleryObserver,
+      )
+    }.onFailure { err ->
+      PhotoCastLog.warn("MediaStore", "ContentObserver galerie non enregistré : ${err.message ?: err.javaClass.simpleName}")
+    }
+  }
+
+  fun invalidateMediaCache() {
+    cachedMediaList = null
+  }
+
   fun setSharedAlbums(albumIds: Set<String>) {
-    sharedAlbumIds = albumIds.toSet()
-    itemIndex.entries.removeIf { !sharedAlbumIds.contains(it.value.albumId) }
+    val next = albumIds.toSet()
+    if (next != sharedAlbumIds) {
+      sharedAlbumIds = next
+      cachedMediaList = null
+      itemIndex.entries.removeIf { !sharedAlbumIds.contains(it.value.albumId) }
+    }
   }
 
   fun getSharedAlbums(): Set<String> = sharedAlbumIds
@@ -150,6 +198,7 @@ class MediaStoreMediaProvider(
 
   fun clearMemoryCache() {
     thumbCache.clear()
+    cachedMediaList = null
     itemIndex.clear()
     albumCoverMap.clear()
     selectedMusicUri = null
@@ -248,26 +297,41 @@ class MediaStoreMediaProvider(
       return MediaPage(items = emptyList(), totalCount = 0, offset = offset, limit = limit)
     }
 
-    val allItems = mutableListOf<MediaItem>()
-    allItems.addAll(queryImages(allowed))
-    allItems.addAll(queryVideos(allowed))
-    allItems.sortByDescending { it.dateTakenMillis }
-    val newIds = HashSet<Long>(allItems.size)
-    allItems.forEach {
-      newIds.add(it.id)
-      itemIndex[it.id] = it
-    }
-    itemIndex.keys.retainAll(newIds)
-
+    val allItems = getOrLoadMediaList(allowed)
     val total = allItems.size
     val safeOffset = offset.coerceIn(0, total)
     val safeEnd = (safeOffset + limit).coerceAtMost(total)
     return MediaPage(
-      items = allItems.subList(safeOffset, safeEnd),
+      items = allItems.subList(safeOffset, safeEnd).toList(),
       totalCount = total,
       offset = safeOffset,
       limit = limit,
     )
+  }
+
+  private fun getOrLoadMediaList(allowed: Set<String>): List<MediaItem> {
+    cachedMediaList?.let { cached ->
+      if (cached.albumIds == allowed) return cached.items
+    }
+    return synchronized(mediaListLock) {
+      cachedMediaList?.let { cached ->
+        if (cached.albumIds == allowed) return@synchronized cached.items
+      }
+      val loaded = mutableListOf<MediaItem>()
+      loaded.addAll(queryImages(allowed))
+      loaded.addAll(queryVideos(allowed))
+      loaded.sortByDescending { it.dateTakenMillis }
+      val newIds = HashSet<Long>(loaded.size)
+      loaded.forEach {
+        newIds.add(it.id)
+        itemIndex[it.id] = it
+      }
+      itemIndex.keys.retainAll(newIds)
+      val snapshot = loaded.toList()
+      cachedMediaList = CachedMediaList(albumIds = allowed, items = snapshot)
+      PhotoCastLog.info("MediaStore", "Liste média mise en cache (${snapshot.size} élément(s)).")
+      snapshot
+    }
   }
 
   override fun loadThumbnail(id: Long, targetWidth: Int, targetHeight: Int): EncodedMedia? {

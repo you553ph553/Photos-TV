@@ -85,6 +85,8 @@ class TvMediaClient(
   private var activeWebSocket: WebSocket? = null
   private val isClosed = AtomicBoolean(false)
   private val wsGeneration = AtomicInteger(0)
+  private val wsReconnectAttempt = AtomicInteger(0)
+  private val wsSchedulerLock = Any()
   @Volatile
   private var wsReconnectScheduler: ScheduledExecutorService? = null
 
@@ -120,9 +122,13 @@ class TvMediaClient(
         }
 
         override fun onResponse(call: Call, response: Response) {
-          response.use { res ->
-            val bytes = res.body?.bytes() ?: ByteArray(0)
-            if (cont.isActive) cont.resume(res.code to bytes)
+          try {
+            response.use { res ->
+              val bytes = res.body?.bytes() ?: ByteArray(0)
+              if (cont.isActive) cont.resume(res.code to bytes)
+            }
+          } catch (t: Throwable) {
+            if (cont.isActive) cont.resumeWithException(t)
           }
         }
       })
@@ -177,7 +183,7 @@ class TvMediaClient(
     val url = "$baseUrl/api/thumb/${item.id}?w=$targetWidth&h=$targetHeight"
     val request = authenticatedRequest(url).build()
     val startNs = System.nanoTime()
-    val (bytes, _) = executeCancellable(request, tag = "thumb_${item.id}")
+    val (bytes, _) = executeCancellable(request, tag = "thumb_${item.id}", maxRetries = 2)
     val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
     thumbCache.put(cacheKey, bytes)
     val metric = LoadMetrics(
@@ -218,7 +224,7 @@ class TvMediaClient(
     val request = authenticatedRequest(url).build()
     val startNs = System.nanoTime()
     val tagPrefix = if (isPrefetch) "photo_prefetch_" else "photo_"
-    val (bytes, headers) = executeCancellable(request, tag = "${tagPrefix}${item.id}")
+    val (bytes, headers) = executeCancellable(request, tag = "${tagPrefix}${item.id}", maxRetries = 2)
     val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
     photoCache.put(cacheKey, bytes)
 
@@ -255,9 +261,13 @@ class TvMediaClient(
         }
 
         override fun onResponse(call: Call, response: Response) {
-          response.use { res ->
-            val bytes = res.body?.bytes() ?: ByteArray(0)
-            if (cont.isActive) cont.resume(res.code to bytes)
+          try {
+            response.use { res ->
+              val bytes = res.body?.bytes() ?: ByteArray(0)
+              if (cont.isActive) cont.resume(res.code to bytes)
+            }
+          } catch (t: Throwable) {
+            if (cont.isActive) cont.resumeWithException(t)
           }
         }
       })
@@ -295,13 +305,13 @@ class TvMediaClient(
   fun connectCommandsWebSocketMessages(onMessage: (RemoteCommandMessage) -> Unit) {
     if (isClosed.get()) return
     val gen = wsGeneration.incrementAndGet()
+    wsReconnectAttempt.set(0)
     activeWebSocket?.cancel()
-    openWebSocketInternal(gen = gen, attempt = 0, onMessage = onMessage)
+    openWebSocketInternal(gen = gen, onMessage = onMessage)
   }
 
   private fun openWebSocketInternal(
     gen: Int,
-    attempt: Int,
     onMessage: (RemoteCommandMessage) -> Unit,
   ) {
     if (isClosed.get() || wsGeneration.get() != gen) return
@@ -311,6 +321,7 @@ class TvMediaClient(
       request,
       object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
+          wsReconnectAttempt.set(0)
           PhotoCastLog.info("WebSocket TV", "WSS /ws → ${response.code} (connecté)")
         }
 
@@ -325,15 +336,15 @@ class TvMediaClient(
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
           val codePart = response?.code?.let { " (HTTP $it)" }.orEmpty()
           PhotoCastLog.warn("WebSocket TV", "Erreur WSS$codePart : ${t.message ?: t.javaClass.simpleName}")
+          if (isClosed.get() || wsGeneration.get() != gen) return
           if (response?.code == 401 || response?.code == 403) return
-          scheduleWebSocketReconnect(gen = gen, nextAttempt = attempt + 1, onMessage = onMessage)
+          scheduleWebSocketReconnect(gen = gen, onMessage = onMessage)
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
           PhotoCastLog.info("WebSocket TV", "WSS fermé ($code)")
-          if (code != 1000 && !isClosed.get()) {
-            scheduleWebSocketReconnect(gen = gen, nextAttempt = attempt + 1, onMessage = onMessage)
-          }
+          if (isClosed.get() || wsGeneration.get() != gen) return
+          scheduleWebSocketReconnect(gen = gen, onMessage = onMessage)
         }
       },
     )
@@ -341,18 +352,23 @@ class TvMediaClient(
 
   private fun scheduleWebSocketReconnect(
     gen: Int,
-    nextAttempt: Int,
     onMessage: (RemoteCommandMessage) -> Unit,
   ) {
     if (isClosed.get() || wsGeneration.get() != gen) return
-    if (nextAttempt > 8) return
-    val delayMs = (1_000L shl (nextAttempt - 1).coerceAtMost(3)).coerceAtMost(8_000L)
-    val scheduler = wsReconnectScheduler ?: Executors.newSingleThreadScheduledExecutor { r ->
-      Thread(r, "PhotoCast-WsReconnect").apply { isDaemon = true }
-    }.also { wsReconnectScheduler = it }
+    val attempt = wsReconnectAttempt.incrementAndGet()
+    // Délai progressif : 1 s, 2 s, 4 s, 8 s, 16 s, puis plafonné à 30 s.
+    val shift = (attempt - 1).coerceIn(0, 5)
+    val delayMs = (1_000L shl shift).coerceAtMost(30_000L)
+    PhotoCastLog.info("WebSocket TV", "Reconnexion WSS dans ${delayMs / 1_000L} s (tentative $attempt)…")
+    val scheduler = synchronized(wsSchedulerLock) {
+      if (isClosed.get() || wsGeneration.get() != gen) return
+      wsReconnectScheduler ?: Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "PhotoCast-WsReconnect").apply { isDaemon = true }
+      }.also { wsReconnectScheduler = it }
+    }
     runCatching {
       scheduler.schedule(
-        { openWebSocketInternal(gen = gen, attempt = nextAttempt, onMessage = onMessage) },
+        { openWebSocketInternal(gen = gen, onMessage = onMessage) },
         delayMs,
         TimeUnit.MILLISECONDS,
       )
@@ -395,26 +411,33 @@ class TvMediaClient(
   private suspend fun executeCancellable(
     request: Request,
     tag: String,
+    maxRetries: Int = 1,
   ): Pair<ByteArray, Pair<String?, String?>> {
-    try {
-      return executeOnceCancellable(request, tag)
-    } catch (e: IOException) {
-      // Une seule nouvelle tentative après purge des sockets keep-alive périmés
-      // en cas de micro-coupure Wi-Fi ou de socket fermé par le serveur.
-      val isTransient = e is EOFException ||
-        e is SocketException ||
-        e is SocketTimeoutException ||
-        e is java.net.ConnectException ||
-        (e.cause is EOFException) ||
-        (e.cause is SocketException) ||
-        (e.cause is SocketTimeoutException) ||
-        (e.cause is java.net.ConnectException)
-      if (!isTransient || isClosed.get()) throw e
-      PhotoCastLog.warn("Client TV", "Nouvelle tentative automatique après erreur réseau (${request.url.encodedPath}).")
-      client.connectionPool.evictAll()
-      delay(250L)
-      return executeOnceCancellable(request, tag)
+    var lastError: IOException? = null
+    for (attempt in 0..maxRetries) {
+      try {
+        return executeOnceCancellable(request, tag)
+      } catch (e: IOException) {
+        lastError = e
+        val isTransient = e is EOFException ||
+          e is SocketException ||
+          e is SocketTimeoutException ||
+          e is java.net.ConnectException ||
+          (e.cause is EOFException) ||
+          (e.cause is SocketException) ||
+          (e.cause is SocketTimeoutException) ||
+          (e.cause is java.net.ConnectException)
+        if (!isTransient || isClosed.get() || attempt >= maxRetries) throw e
+        val delayMs = 250L * (attempt + 1)
+        PhotoCastLog.warn(
+          "Client TV",
+          "Nouvelle tentative ${attempt + 1}/$maxRetries dans ${delayMs} ms (${request.url.encodedPath}).",
+        )
+        client.connectionPool.evictAll()
+        delay(delayMs)
+      }
     }
+    throw lastError ?: IOException("Erreur réseau locale.")
   }
 
   private suspend fun executeOnceCancellable(
@@ -437,23 +460,27 @@ class TvMediaClient(
       }
 
       override fun onResponse(call: Call, response: Response) {
-        response.use { res ->
-          val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
-          if (!res.isSuccessful) {
-            val message = when (res.code) {
-              401, 403 -> "HTTP ${res.code} : session refusée par le téléphone."
-              404 -> "HTTP 404 : élément introuvable sur le téléphone."
-              else -> "HTTP ${res.code} : erreur du serveur téléphone."
+        try {
+          response.use { res ->
+            val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+            if (!res.isSuccessful) {
+              val message = when (res.code) {
+                401, 403 -> "HTTP ${res.code} : session refusée par le téléphone."
+                404 -> "HTTP 404 : élément introuvable sur le téléphone."
+                else -> "HTTP ${res.code} : erreur du serveur téléphone."
+              }
+              PhotoCastLog.warn("Client TV", "GET $path → ${res.code} (${elapsedMs} ms)")
+              if (cont.isActive) cont.resumeWithException(IOException(message))
+              return
             }
-            PhotoCastLog.warn("Client TV", "GET $path → ${res.code} (${elapsedMs} ms)")
-            if (cont.isActive) cont.resumeWithException(IOException(message))
-            return
+            val bytes = res.body?.bytes() ?: ByteArray(0)
+            PhotoCastLog.info("Client TV", "GET $path → ${res.code} (${bytes.size / 1024} Ko, ${elapsedMs} ms)")
+            val w = res.header("X-Photo-Width")
+            val h = res.header("X-Photo-Height")
+            if (cont.isActive) cont.resume(bytes to (w to h))
           }
-          val bytes = res.body?.bytes() ?: ByteArray(0)
-          PhotoCastLog.info("Client TV", "GET $path → ${res.code} (${bytes.size / 1024} Ko, ${elapsedMs} ms)")
-          val w = res.header("X-Photo-Width")
-          val h = res.header("X-Photo-Height")
-          if (cont.isActive) cont.resume(bytes to (w to h))
+        } catch (t: Throwable) {
+          if (cont.isActive) cont.resumeWithException(t)
         }
       }
     })

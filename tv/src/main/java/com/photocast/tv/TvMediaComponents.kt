@@ -50,6 +50,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -725,6 +726,7 @@ fun TvMosaicMediaGrid(
   mediaClient: TvMediaClient,
   onOpenItem: (MediaItem) -> Unit,
   onFocusItem: (MediaItem) -> Unit = {},
+  onLoadMore: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   val focusRequesters = remember { HashMap<Long, FocusRequester>() }
@@ -735,6 +737,18 @@ fun TvMosaicMediaGrid(
     if (targetIndex >= 0) {
       runCatching { gridState.animateScrollToItem(targetIndex) }
       runCatching { focusRequesters[targetId]?.requestFocus() }
+    }
+  }
+
+  LaunchedEffect(gridState, items.size, onLoadMore) {
+    val loadMore = onLoadMore ?: return@LaunchedEffect
+    if (items.isEmpty()) return@LaunchedEffect
+    snapshotFlow {
+      gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+    }.collect { lastVisible ->
+      if (lastVisible >= (items.lastIndex - 16).coerceAtLeast(0)) {
+        loadMore()
+      }
     }
   }
 
